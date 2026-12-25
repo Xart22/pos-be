@@ -4,9 +4,12 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Models\CashDrawer;
-use App\Models\User;
+use App\Services\ActivityLogger;
+use App\Services\CashDrawerService;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Hash;
 
 class AuthController extends Controller
 {
@@ -17,7 +20,6 @@ class AuthController extends Controller
             'password' => 'required',
         ]);
 
-
         if (!Auth::attempt($credentials)) {
             return response()->json([
                 'message' => 'Unauthorized'
@@ -26,6 +28,7 @@ class AuthController extends Controller
 
         $user = Auth::user();
         $token = $user->createToken('auth_token')->plainTextToken;
+        ActivityLogger::log('login', $user, 'Login API: ' . $user->name);
 
         return response()->json([
             'message' => 'Success',
@@ -34,17 +37,25 @@ class AuthController extends Controller
         ]);
     }
 
-    public function me()
+    public function me(Request $request)
     {
         return response()->json([
             'message' => 'Success',
-            'user' => Auth::user()
+            'user' => $request->user()
         ]);
     }
 
     public function logout(Request $request)
     {
-        Auth::logout();
+        $user = $request->user();
+        ActivityLogger::log('logout', $user, 'Logout API: ' . $user->name);
+        $token = $user->currentAccessToken();
+        if ($token && method_exists($token, 'delete')) {
+            $token->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+
         return response()->json([
             'message' => 'Logged out'
         ]);
@@ -52,16 +63,20 @@ class AuthController extends Controller
 
     public function changePassword(Request $request)
     {
-        $user = User::where("id", 1)->first();
+        $validated = $request->validate([
+            'current_password' => 'required|string',
+            'new_password' => 'required|string|min:6',
+        ]);
 
+        $user = $request->user();
 
-        if (!password_verify($request->current_password, $user->password)) {
+        if (!Hash::check($validated['current_password'], $user->password)) {
             return response()->json([
                 'message' => 'Current password is incorrect'
             ], 400);
         }
 
-        $user->password = bcrypt($request->new_password);
+        $user->password = Hash::make($validated['new_password']);
         $user->save();
 
         return response()->json([
@@ -69,28 +84,95 @@ class AuthController extends Controller
         ]);
     }
 
-
-    public function startOpenCashDrawer(Request $request)
+    public function startOpenCashDrawer(CashDrawerService $drawers)
     {
-        $start = now('Asia/Jakarta')->startOfDay()->timezone('UTC');
-        $end = now('Asia/Jakarta')->endOfDay()->timezone('UTC');
-        $cashDrawer = CashDrawer::whereBetween('created_at', [$start, $end])->first();
+        $active = $drawers->active();
+        $latestToday = $active ? null : $drawers->todayLatest();
+
+        if ($active) {
+            return response()->json([
+                'message' => 'Cash drawer open',
+                'status' => 'open',
+                'cash_drawer' => (float) $active->opening_balance,
+                'business_date' => $active->business_date ?? BusinessDay::dateFor($active->created_at),
+                'drawer' => $this->drawerPayload($active),
+                'breakdown' => $drawers->breakdown($active),
+            ]);
+        }
+
+        if ($latestToday) {
+            return response()->json([
+                'message' => 'Cash drawer closed',
+                'status' => 'closed',
+                'cash_drawer' => 0,
+                'business_date' => $latestToday->business_date,
+                'drawer' => $this->drawerPayload($latestToday),
+                'breakdown' => $drawers->breakdown($latestToday, $latestToday->closed_at),
+            ]);
+        }
 
         return response()->json([
-            'message' => 'Cash drawer already opened for today',
-            'cash_drawer' => $cashDrawer->opening_balance ?? 0
+            'message' => 'Cash drawer not opened',
+            'status' => 'none',
+            'cash_drawer' => 0,
+            'business_date' => BusinessDay::dateFor(now()),
+            'drawer' => null,
+            'breakdown' => null,
         ]);
     }
 
-    public function updateOpenCashDrawer(Request $request)
+    public function updateOpenCashDrawer(Request $request, CashDrawerService $drawers)
     {
-        $cashDrawer = CashDrawer::create([
-            'opening_balance' => $request->opening_balance,
+        $validated = $request->validate([
+            'opening_balance' => 'required|numeric|min:0',
         ]);
+
+        $cashDrawer = $drawers->open((float) $validated['opening_balance']);
 
         return response()->json([
             'message' => 'Cash drawer opened successfully',
-            'cash_drawer' => $cashDrawer->opening_balance
+            'status' => 'open',
+            'cash_drawer' => (float) $cashDrawer->opening_balance,
+            'business_date' => $cashDrawer->business_date,
+            'drawer' => $this->drawerPayload($cashDrawer),
+            'breakdown' => $drawers->breakdown($cashDrawer),
         ]);
+    }
+
+    public function closeOpenCashDrawer(Request $request, CashDrawerService $drawers)
+    {
+        $validated = $request->validate([
+            'closing_balance' => 'required|numeric|min:0',
+        ]);
+
+        if (!$drawers->active()) {
+            if ($drawers->todayLatest()) {
+                return response()->json(['message' => 'Cash drawer sudah ditutup hari ini'], 400);
+            }
+            return response()->json(['message' => 'Cash drawer belum dibuka hari ini'], 404);
+        }
+
+        [$cashDrawer, $breakdown] = $drawers->close((float) $validated['closing_balance']);
+
+        return response()->json([
+            'message' => 'Cash drawer closed successfully',
+            'status' => 'closed',
+            'cash_drawer' => $this->drawerPayload($cashDrawer),
+            'breakdown' => $breakdown,
+        ]);
+    }
+
+    private function drawerPayload(CashDrawer $drawer): array
+    {
+        return [
+            'id' => $drawer->id,
+            'business_date' => $drawer->business_date,
+            'opening_balance' => (float) $drawer->opening_balance,
+            'closing_balance' => $drawer->closing_balance !== null ? (float) $drawer->closing_balance : null,
+            'expected_balance' => $drawer->expected_balance !== null ? (float) $drawer->expected_balance : null,
+            'difference' => $drawer->difference !== null ? (float) $drawer->difference : null,
+            'opened_at' => $drawer->created_at?->format('Y-m-d H:i:s'),
+            'closed_at' => $drawer->closed_at?->format('Y-m-d H:i:s'),
+        ];
     }
 }

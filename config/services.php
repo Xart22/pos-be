@@ -35,4 +35,11 @@ return [
         ],
     ],
 
+    'waha' => [
+        'base_url' => env('WAHA_URL', 'https://waha.outsidecoffee.id'),
+        'api_key' => env('WAHA_API_KEY', ''),
+        'chat_id' => env('WAHA_CHAT_ID', ''),
+        'session' => env('WAHA_SESSION', 'default'),
+    ],
+
 ];

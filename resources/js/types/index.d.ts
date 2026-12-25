@@ -54,6 +54,8 @@ export interface Variants {
 export interface Variant {
     id: number;
     name: string;
+    rules_min?: number;
+    rules_max?: number;
     options: OptionsVariant[];
 }
 
@@ -144,7 +146,8 @@ export interface Category {
     id: number;
     position: number;
     name: string;
-    icon: string;
+    icon: string | null;
+    type?: 'kitchen' | 'bar' | null;
 }
 
 export interface OmsetChartData {
@@ -157,6 +160,7 @@ export interface Operational {
     id: number;
     name: string;
     harga: number;
+    description?: string;
     deskripsi?: string; // Optional field
     created_at: string;
     updated_at: string;
@@ -260,11 +264,15 @@ export type CashBon = {
 };
 
 export type EmployeeReport = {
+    id: number;
     name: string;
+    phone?: string | null;
+    hadir?: number;
     total_gaji: number;
     base_gaji: number;
     cashbon: CashBon[];
     total_cashbon: number;
     full_time: number;
     gaji_bersih: number;
+    wa_recap_message?: string;
 };

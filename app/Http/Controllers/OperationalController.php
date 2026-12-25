@@ -32,7 +32,19 @@ class OperationalController extends Controller
      */
     public function store(Request $request)
     {
-        //
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'harga' => 'required|numeric|min:0',
+            'deskripsi' => 'nullable|string',
+        ]);
+
+        Operational::create([
+            'name' => $validated['name'],
+            'description' => $validated['deskripsi'] ?? '',
+            'harga' => $validated['harga'],
+        ]);
+
+        return back()->with('success', 'Operational berhasil disimpan.');
     }
 
     /**
@@ -54,16 +66,30 @@ class OperationalController extends Controller
     /**
      * Update the specified resource in storage.
      */
-    public function update(Request $request, string $id)
+    public function update(Request $request, Operational $operational)
     {
-        //
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'harga' => 'required|numeric|min:0',
+            'deskripsi' => 'nullable|string',
+        ]);
+
+        $operational->update([
+            'name' => $validated['name'],
+            'description' => $validated['deskripsi'] ?? '',
+            'harga' => $validated['harga'],
+        ]);
+
+        return back()->with('success', 'Operational berhasil diperbarui.');
     }
 
     /**
      * Remove the specified resource from storage.
      */
-    public function destroy(string $id)
+    public function destroy(Operational $operational)
     {
-        //
+        $operational->delete();
+
+        return back()->with('success', 'Operational berhasil dihapus.');
     }
 }

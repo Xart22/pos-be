@@ -13,13 +13,16 @@ class UtilsController extends Controller
     {
         $bahan = BahanBaku::where('per_unit', '!=', 0)->get();
         $textMassage = "Stok Bahan Baku yang hampir habis:\n\n";
+        $apiKey = config('services.waha.api_key');
+        $number = config('services.waha.chat_id');
+        $baseUrl = rtrim(config('services.waha.base_url'), '/');
         try {
             Http::withHeaders([
-                'X-Api-Key' => 'c143ad5c6ac14ffb936b97f534330335',
+                'X-Api-Key' => $apiKey,
             ])->post(
-                'https://waha.outsidecoffee.id/api/startTyping',
+                "{$baseUrl}/api/startTyping",
                 [
-                    'chatId' => '82218902325@c.us',
+                    'chatId' => $number,
                     'session' => 'default',
                 ]
             );
@@ -44,11 +47,11 @@ class UtilsController extends Controller
 
             try {
                 Http::withHeaders([
-                    'X-Api-Key' => 'c143ad5c6ac14ffb936b97f534330335',
+                    'X-Api-Key' => $apiKey,
                 ])->post(
-                    'https://waha.outsidecoffee.id/api/sendText',
+                    "{$baseUrl}/api/sendText",
                     [
-                        'chatId' => '82218902325@c.us',
+                        'chatId' => $number,
                         'text' => $textMassage,
                         'session' => 'default',
                     ]

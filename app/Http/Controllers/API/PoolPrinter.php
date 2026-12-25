@@ -11,7 +11,7 @@ class PoolPrinter extends Controller
     public function index()
     {
         $pool = PoolPrintKitchen::where('printed', false)
-            ->with(['transaction.details.menu', 'transaction.details.variants.variantOption'])
+            ->with(['transaction.details.menu.category', 'transaction.details.variants.variantOption'])
             ->first();
 
         // Kalau tidak ada antrian, return 204 No Content
@@ -23,15 +23,14 @@ class PoolPrinter extends Controller
             ], 204);
         }
 
-        $foodCategory = [2, 3, 4, 5, 6, 7, 8, 9, 18];
         $order = [];
 
         foreach ($pool->transaction->details as $detail) {
             // Skip kalau menu tidak ada
             if (!$detail->menu) continue;
 
-            // Skip kalau bukan kategori makanan
-            if (!in_array($detail->menu->category_id, $foodCategory)) continue;
+            // Skip kalau kategori bukan Kitchen/Dapur
+            if (($detail->menu->category?->type ?? null) !== 'kitchen') continue;
 
             if ($detail->variants->isEmpty()) {
                 $order[] = $detail->quantity . 'x ' . $detail->menu->name;

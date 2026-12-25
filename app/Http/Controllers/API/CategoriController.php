@@ -21,7 +21,8 @@ class CategoriController extends Controller
     {
         try {
             $validator = Validator::make($request->all(), [
-                'name' => 'required|string|max:255|unique:categories'
+                'name' => 'required|string|max:255|unique:categories',
+                'type' => 'nullable|in:kitchen,bar',
             ]);
             if ($validator->fails()) {
                 return response()->json($validator->errors(), 400);
@@ -50,6 +51,9 @@ class CategoriController extends Controller
     {
         $category = Category::find($id);
         $category->name = $request->name;
+        if ($request->has('type')) {
+            $category->type = $request->type ?: null;
+        }
         $category->save();
         return response()->json($category);
     }

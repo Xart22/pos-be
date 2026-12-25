@@ -36,7 +36,20 @@ export const ingredientColumns: ColumnDef<IngredientSummary>[] = [
     },
 ];
 
-export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number; cash: number }>[] = [
+export const omsetColumns: ColumnDef<{
+    date: string;
+    omset: number;
+    qris: number;
+    transfer?: number;
+    cash: number;
+    return_amount?: number;
+    opening_balance?: number;
+    closing_balance?: number | null;
+    expected_balance?: number | null;
+    difference?: number | null;
+    cost_waste?: number;
+    cost_fee?: number;
+}>[] = [
     {
         accessorKey: 'date',
         id: 'date',
@@ -47,7 +60,7 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'omset',
         id: 'omset',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Omset" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Omset Net (setelah retur)" />,
         cell: ({ getValue }) => {
             const omset = getValue() as number;
             return <span>{formatRupiah(omset)}</span>;
@@ -55,8 +68,18 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
         enableSorting: true,
     },
     {
+        accessorKey: 'return_amount',
+        id: 'return_amount',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Retur" />,
+        cell: ({ getValue }) => {
+            const value = Number(getValue() ?? 0);
+            return <span>{formatRupiah(value)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
         id: 'laba_kotor',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Laba Kotor" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Laba Kotor (Omset - HPP)" />,
         cell: ({ row }) => {
             const omset = row.original.omset as number;
             const costBahan = ((row.original as any).cost_bahan as number) ?? 0;
@@ -77,7 +100,7 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'cost_gaji',
         id: 'cost_gaji',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Biaya Gaji" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Beban Gaji (Absensi)" />,
         cell: ({ getValue }) => {
             const gajiCost = getValue() as number;
             return <span>{formatRupiah(gajiCost)}</span>;
@@ -87,7 +110,7 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'cost_operational',
         id: 'cost_operational',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Biaya Operasional" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Operasional (Prorata)" />,
         cell: ({ getValue }) => {
             const operationalCost = getValue() as number;
             return <span>{formatRupiah(operationalCost)}</span>;
@@ -95,21 +118,43 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
         enableSorting: true,
     },
     {
+        accessorKey: 'cost_waste',
+        id: 'cost_waste',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Biaya Waste" />,
+        cell: ({ getValue }) => {
+            const wasteCost = (getValue() as number) ?? 0;
+            return <span>{formatRupiah(wasteCost)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'cost_fee',
+        id: 'cost_fee',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Fee MDR / Settlement" />,
+        cell: ({ getValue }) => {
+            const feeCost = (getValue() as number) ?? 0;
+            return <span>{formatRupiah(feeCost)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
         id: 'laba_bersih',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Laba Bersih" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Laba Bersih (Akrual)" />,
         cell: ({ row }) => {
             const omset = row.original.omset as number;
             const costBahan = ((row.original as any).cost_bahan as number) ?? 0;
             const operationalCost = ((row.original as any).cost_operational as number) ?? 0;
             const gajiCost = ((row.original as any).cost_gaji as number) ?? 0;
-            const labaBersih = omset - costBahan - operationalCost - gajiCost;
+            const wasteCost = ((row.original as any).cost_waste as number) ?? 0;
+            const feeCost = ((row.original as any).cost_fee as number) ?? 0;
+            const labaBersih = omset - costBahan - operationalCost - gajiCost - wasteCost - feeCost;
             return <span className={labaBersih < 0 ? 'text-red-500' : ''}>{formatRupiah(labaBersih)}</span>;
         },
     },
     {
         accessorKey: 'bar',
         id: 'bar',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Bar" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Omset Bar" />,
         cell: ({ getValue }) => {
             const bar = getValue() as number;
             return <span>{formatRupiah(bar)}</span>;
@@ -119,7 +164,7 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'kitchen',
         id: 'kitchen',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Kitchen" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Omset Kitchen" />,
         cell: ({ getValue }) => {
             const kitchen = getValue() as number;
             return <span>{formatRupiah(kitchen)}</span>;
@@ -137,9 +182,19 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
         enableSorting: true,
     },
     {
+        accessorKey: 'transfer',
+        id: 'transfer',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Transfer" />,
+        cell: ({ getValue }) => {
+            const value = (getValue() as number) ?? 0;
+            return <span>{formatRupiah(value)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
         accessorKey: 'cash',
         id: 'cash',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Cash" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Cash / Tunai" />,
         cell: ({ getValue }) => {
             const cash = getValue() as number;
             return <span>{formatRupiah(cash)}</span>;
@@ -149,7 +204,7 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'opening_balance',
         id: 'opening_balance',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Opening Balance" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Saldo Awal (Opening)" />,
         cell: ({ getValue }) => {
             const opening_balance = getValue() as number;
             return <span>{formatRupiah(opening_balance)}</span>;
@@ -160,10 +215,41 @@ export const omsetColumns: ColumnDef<{ date: string; omset: number; qris: number
     {
         accessorKey: 'total_cash',
         id: 'total_cash',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Cash" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Cash + Saldo Awal" />,
         cell: ({ getValue }) => {
             const total_cash = getValue() as number;
             return <span>{formatRupiah(total_cash)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'closing_balance',
+        id: 'closing_balance',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Saldo Akhir (Closing)" />,
+        cell: ({ getValue }) => {
+            const value = getValue() as number | null;
+            return <span>{value === null || value === undefined ? '-' : formatRupiah(value)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'expected_balance',
+        id: 'expected_balance',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Expected (Seharusnya)" />,
+        cell: ({ getValue }) => {
+            const value = getValue() as number | null;
+            return <span>{value === null || value === undefined ? '-' : formatRupiah(value)}</span>;
+        },
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'difference',
+        id: 'difference',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Selisih Kas" />,
+        cell: ({ getValue }) => {
+            const value = getValue() as number | null;
+            if (value === null || value === undefined) return <span>-</span>;
+            return <span className={value !== 0 ? 'text-red-500' : 'text-green-600'}>{formatRupiah(value)}</span>;
         },
         enableSorting: true,
     },
@@ -194,7 +280,7 @@ export const cashOutColumns: ColumnDef<CashOut>[] = [
     {
         accessorKey: 'amount',
         id: 'amount',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Amount" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Jumlah" />,
         cell: ({ getValue }) => {
             const amount = getValue() as number;
             return <span>{formatRupiah(amount)}</span>;
@@ -223,6 +309,13 @@ export const rekapKaryawanColumns: ColumnDef<EmployeeReport>[] = [
         id: 'name',
         header: ({ column }) => <DataTableColumnHeader column={column} title="Nama" />,
         cell: ({ getValue }) => <span>{getValue() as string}</span>,
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'phone',
+        id: 'phone',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="No. WhatsApp" />,
+        cell: ({ getValue }) => <span>{(getValue() as string) || '-'}</span>,
         enableSorting: true,
     },
     {
@@ -258,7 +351,7 @@ export const rekapKaryawanColumns: ColumnDef<EmployeeReport>[] = [
     {
         accessorKey: 'total_gaji',
         id: 'total_gaji',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Gaji" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Beban Gaji" />,
         cell: ({ getValue }) => {
             const total_gaji = getValue() as number;
             return <span>{formatRupiah(total_gaji)}</span>;
@@ -278,7 +371,7 @@ export const rekapKaryawanColumns: ColumnDef<EmployeeReport>[] = [
     {
         accessorKey: 'gaji_bersih',
         id: 'gaji_bersih',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Gaji Setelah Cashbon" />,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Gaji Take Home (Setelah Kasbon)" />,
         cell: ({ getValue }) => {
             const gaji_bersih = getValue() as number;
             return <span>{formatRupiah(gaji_bersih)}</span>;

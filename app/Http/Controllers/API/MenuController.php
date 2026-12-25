@@ -38,13 +38,14 @@ class MenuController extends Controller
             }
 
             DB::beginTransaction();
+            $image = $request->input('image') ?? $request->input('image_local') ?? '';
             $data = Menu::create([
                 'category_id' => $request->input('category_id'),
                 'name' => $request->input('name'),
                 'price' => $request->input('price'),
                 'description' => $request->input('description'),
-                'image' => $request->input('image'),
-                'image_local' => $request->input('image_local'),
+                'image' => $image,
+                'image_local' => $request->input('image_local') ?? $image,
                 'stock' => $request->input('stock', 0),
                 'is_active' => $request->input('is_active', true),
                 'is_online' => $request->input('is_online', false),

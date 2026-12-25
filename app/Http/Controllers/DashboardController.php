@@ -3,14 +3,18 @@
 namespace App\Http\Controllers;
 
 use App\Models\Absensi;
+use App\Models\BankAccount;
 use App\Models\Cashbon;
 use App\Models\CashOut;
 use App\Models\Category;
 use App\Models\Menu;
 use App\Models\Operational;
 use App\Models\Transaction;
+use App\Models\TransactionReturn;
 use App\Models\User;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
 
@@ -24,41 +28,35 @@ class DashboardController extends Controller
     public function index(Request $request)
     {
         $now = now();
-        if ($request->input('period')) {
-            $period = $request->input('period');
-        } else {
-            $now = now();
-        }
+        $businessDate = BusinessDay::dateFor($now);
+        $businessDateCarbon = Carbon::parse($businessDate);
 
+        // Periode bulan berjalan berdasarkan hari operasional (cutoff 05:00).
+        $startOfPeriod = $businessDateCarbon->copy()->startOfMonth()->startOfDay();
+        $endOfPeriod   = $businessDateCarbon->copy()->endOfMonth()->endOfDay();
+        [$monthStartAt, $monthEndAt] = BusinessDay::rangeFor(
+            $startOfPeriod->toDateString(),
+            $endOfPeriod->toDateString()
+        );
 
-        // Periode bulan berjalan: 1 s/d akhir bulan
-        $startOfPeriod = $now->copy()->startOfMonth();
-        $endOfPeriod   = $now->copy()->endOfMonth();
-
-
-
-        $startOfPeriod = \Carbon\Carbon::parse($startOfPeriod)->startOfDay();
-        $endOfPeriod = \Carbon\Carbon::parse($endOfPeriod)->endOfDay();
-
-        // Batas "hari ini"
-        $todayStart = $now->copy()->startOfDay();
-        $todayEnd   = $now->copy()->endOfDay();
-
+        // Batas "hari ini" operasional.
+        [$todayStart, $todayEnd] = BusinessDay::windowFor($businessDate);
 
         if (Auth::user()->role === 'admin') {
-            $currentMonth = date("n");
-            $currentYear = date("Y");
-            $currentDate = date("d");
+            $currentMonth = $businessDateCarbon->month;
+            $currentYear = $businessDateCarbon->year;
+            $currentDate = $businessDateCarbon->day;
 
-            $numberOfDays = cal_days_in_month(CAL_GREGORIAN, $currentMonth, $currentYear);
+            $numberOfDays = $businessDateCarbon->daysInMonth;
 
 
             $user = User::where('role', "!=", 'admin')->with(['absensiThisMonth', 'cashbons'])->get();
             $load = [];
-            $totalGajiAll = (Operational::all()->sum('price') / $numberOfDays) * (int) $currentDate;
-            $cashbon = Cashbon::whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->where('status', 'Disetujui')->sum('jumlah');
+            $totalGajiAll = 0;
+            $totalOperational = (Operational::all()->sum('harga') / $numberOfDays) * (int) $currentDate;
+            $cashbon = Cashbon::whereBetween('tanggal', [$startOfPeriod->toDateString(), $endOfPeriod->toDateString()])->where('status', 'Disetujui')->sum('jumlah');
 
-            $cashOut = CashOut::whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->where('kategori', 'Operasional')->sum('amount');
+            $cashOut = CashOut::whereBetween('tanggal', [$startOfPeriod->toDateString(), $endOfPeriod->toDateString()])->where('kategori', 'Operasional')->sum('amount');
 
             foreach ($user as $usr) {
                 $baseGaji = $usr->base_gaji / 26;
@@ -72,102 +70,113 @@ class DashboardController extends Controller
                 }
 
 
+                $userCashbon = $usr->cashbons->sum('jumlah');
+                $netto = $totalGaji - $userCashbon;
                 $load[$usr->name]['base_gaji'] = $baseGaji;
-                $load[$usr->name]['cashbon'] = $usr->cashbons->sum('jumlah');
-                $load[$usr->name]['netto'] = $totalGaji - $usr->cashbons->sum('jumlah');
-            }
-
-            foreach ($load as $name => $data) {
-                $totalGajiAll += $data['netto'];
+                $load[$usr->name]['cashbon'] = $userCashbon;
+                $load[$usr->name]['netto'] = $netto;
+                $totalGajiAll += $netto;
             }
 
 
 
-            $omsetToday = Transaction::whereBetween('created_at', ["{$todayStart}", "{$todayEnd}"])
+            $omsetToday = Transaction::excludeCanceled()->paidBetween($todayStart, $todayEnd)
                 ->sum('total_price');
-            $jumlahTransaksiToday = Transaction::whereBetween('created_at',  ["{$todayStart}", "{$todayEnd}"])->where("total_price", "!=", 0)
+            $omsetToday -= (float) TransactionReturn::whereDate('tanggal', $businessDate)->sum('total_refund');
+            $jumlahTransaksiToday = Transaction::excludeCanceled()->paidBetween($todayStart, $todayEnd)->where("total_price", "!=", 0)
                 ->count();
 
-            $totalTransaksiQris = Transaction::where('payment_method', 'qris')
-                ->whereDate('created_at', $now->format('Y-m-d'))
+            $totalTransaksiQris = Transaction::excludeCanceled()->where('payment_method', 'QRIS')
+                ->paidBetween($todayStart, $todayEnd)
                 ->sum('total_price');
 
-            $totalTransaksiCash = Transaction::where('payment_method', 'cash')
-                ->whereDate('created_at', $now->format('Y-m-d'))
+            $totalTransaksiCash = Transaction::excludeCanceled()->where('payment_method', 'CASH')
+                ->paidBetween($todayStart, $todayEnd)
                 ->sum('total_price');
 
-            $omsetThisMonth = Transaction::whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
+            $omsetThisMonth = Transaction::excludeCanceled()->paidBetween($monthStartAt, $monthEndAt)
                 ->sum('total_price');
+            $omsetThisMonth -= (float) TransactionReturn::whereBetween('tanggal', [
+                $startOfPeriod->toDateString(),
+                $endOfPeriod->toDateString(),
+            ])->sum('total_refund');
 
-            $jumlahTransaksiThisMonth = Transaction::whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
+            $jumlahTransaksiThisMonth = Transaction::excludeCanceled()->paidBetween($monthStartAt, $monthEndAt)
                 ->count();
 
-            $totalTransaksiQrisThisMonth = Transaction::where('payment_method', 'qris')
-                ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
+            $totalTransaksiQrisThisMonth = Transaction::excludeCanceled()->where('payment_method', 'QRIS')
+                ->paidBetween($monthStartAt, $monthEndAt)
                 ->sum('total_price');
 
-            $totalTransaksiCashThisMonth = Transaction::where('payment_method', 'cash')
-                ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
+            $totalTransaksiCashThisMonth = Transaction::excludeCanceled()->where('payment_method', 'CASH')
+                ->paidBetween($monthStartAt, $monthEndAt)
                 ->sum('total_price');
 
             $categories = Category::get()->sortBy('position')->values()->all();
             $menu = Menu::all();
 
-            $dataOmset = Transaction::whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
-                ->selectRaw('DATE(created_at) as date, SUM(total_price) as Omset')
-                ->groupBy('date')
-                ->orderBy('date', 'asc')
-                ->get();
+            $dataOmset = Transaction::excludeCanceled()->paidBetween($monthStartAt, $monthEndAt)
+                ->get(['paid_at', 'created_at', 'total_price'])
+                ->groupBy(fn ($trx) => BusinessDay::dateFor($trx->paidDate()))
+                ->map(fn ($rows, $date) => (object) [
+                    'date' => $date,
+                    'Omset' => (float) $rows->sum('total_price'),
+                ])
+                ->sortKeys()
+                ->values();
 
-            $dataOmsetLastMonth = Transaction::whereBetween('created_at', [
-                $startOfPeriod->copy()->subMonth(),
-                $endOfPeriod->copy()->subMonth(),
-            ])
-                ->selectRaw('DATE(created_at) as date, SUM(total_price) as Omset')
-                ->groupBy('date')
-                ->orderBy('date', 'asc')
-                ->get();
+            $lastMonthStart = $startOfPeriod->copy()->subMonthNoOverflow();
+            $lastMonthEnd = $lastMonthStart->copy()->endOfMonth();
+            [$lastMonthStartAt, $lastMonthEndAt] = BusinessDay::rangeFor(
+                $lastMonthStart->toDateString(),
+                $lastMonthEnd->toDateString()
+            );
 
+            $dataOmsetLastMonth = Transaction::excludeCanceled()->paidBetween($lastMonthStartAt, $lastMonthEndAt)
+                ->get(['paid_at', 'created_at', 'total_price'])
+                ->groupBy(fn ($trx) => BusinessDay::dateFor($trx->paidDate()))
+                ->map(fn ($rows, $date) => (object) [
+                    'date' => $date,
+                    'Omset' => (float) $rows->sum('total_price'),
+                ])
+                ->sortKeys()
+                ->values();
 
-            $transactions = Transaction::whereDate('created_at', $now->format('Y-m-d'))->where("total_price", "!=", 0)->get();
+            $transactions = Transaction::excludeCanceled()->paidBetween($todayStart, $todayEnd)->where("total_price", "!=", 0)->get();
 
-            // $transactions = Transaction::whereBetween('created_at', [
+            // $transactions = Transaction::excludeCanceled()->whereBetween('created_at', [
             //     $startOfPeriod->copy()->subMonth(),
             //     $endOfPeriod->copy()->subMonth(),
             // ])->get();
 
             $transactions->load([
-                'details.menu',
+                'details.menu.category',
                 'details.variants.variantOption.variant'
             ]);
-
-            $foodCategory = [2, 3, 4, 5, 6, 7, 8, 9, 18];
-            $drinkCategory = [1, 10, 11, 12, 14, 16, 17];
 
             $transFood = [];
             $transDrink = [];
             $transUnknown = [];
 
-            // Ubah category list jadi "set" O(1) lookup
-            $foodSet  = array_flip($foodCategory ?? []);
-            $drinkSet = array_flip($drinkCategory ?? []);
-
             foreach ($transactions as $tx) {
                 foreach ($tx->details as $detail) {
                     $menu       = $detail->menu;
                     $categoryId = $menu->category->id ?? null;
+                    $categoryType = $menu->category->type ?? null;
 
                     // Hitung sekali saja
                     $quantity      = (int) $detail->quantity;
-                    $basePrice     = (float) ($menu->price ?? 0);
-                    $variantPrice  = (float) $detail->variants->sum('variantOption.price');
+                    $basePrice     = (float) ($detail->price ?? $menu->price ?? 0);
+                    $variantPrice  = (float) $detail->variants->sum(function ($variant) {
+                        return (float) ($variant->price ?? $variant->variantOption?->price ?? 0);
+                    });
 
                     // Susun info variant (nama, harga, dsb)
                     $variantItems = $detail->variants->map(function ($variant) {
                         return [
                             'variant_name' => $variant->variantOption->variant->name ?? null,
                             'name'         => $variant->variantOption->name ?? null,
-                            'price'        => (float) ($variant->variantOption->price ?? 0),
+                            'price'        => (float) ($variant->price ?? $variant->variantOption?->price ?? 0),
                         ];
                     });
 
@@ -198,12 +207,12 @@ class DashboardController extends Controller
                         'quantity'      => $quantity,
                         'base_price'    => $basePrice,
                         'variant_price' => $variantPrice,
-                        'total_price'   => ($basePrice * $quantity) + $variantPrice,
+                        'total_price'   => ($basePrice + $variantPrice) * $quantity,
                         'variants'      => $variantItems,
                     ];
 
                     // Tentukan bucket & key
-                    if (isset($foodSet[$categoryId])) {
+                    if ($categoryType === 'kitchen') {
                         $key = $baseKey; // food: gabung per nama menu
                         if (!isset($transFood[$key])) {
                             $transFood[$key] = $row;
@@ -211,7 +220,7 @@ class DashboardController extends Controller
                             $transFood[$key]['quantity']    += $row['quantity'];
                             $transFood[$key]['total_price'] += $row['total_price'];
                         }
-                    } elseif (isset($drinkSet[$categoryId])) {
+                    } elseif ($categoryType === 'bar') {
                         $key = $drinkKey; // drink: bedakan varian
                         // Perbarui label 'menu' agar tampak nama + varian saat disimpan
                         $row['menu'] = $key;
@@ -234,7 +243,7 @@ class DashboardController extends Controller
             // $transUnknown sudah numerik
 
 
-            $totalCashOut = CashOut::whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])
+            $totalCashOut = CashOut::whereBetween('tanggal', [$startOfPeriod->toDateString(), $endOfPeriod->toDateString()])
                 ->sum('amount');
 
 
@@ -262,6 +271,7 @@ class DashboardController extends Controller
 
                 'totalCashOut' => $totalCashOut,
                 'totalGajiAll' => $totalGajiAll,
+                'totalOperational' => $totalOperational,
                 'load' => $load,
                 'cashbon' => $cashbon,
                 'cashOut' => $cashOut,
@@ -281,7 +291,7 @@ class DashboardController extends Controller
             });
 
         $type = null;
-        $todayHasAbsensi = $absensis->firstWhere('tanggal', now()->format('Y-m-d'));
+        $todayHasAbsensi = $absensis->firstWhere('tanggal', $businessDate);
         if ($todayHasAbsensi) {
             $type = $todayHasAbsensi->jam_masuk ? "Absen Pulang" : "Absen Masuk";
         } else {
@@ -293,7 +303,8 @@ class DashboardController extends Controller
                 $cleanValue = str_replace(['Rp', '.', ','], '', $absensi->take_home_pay);
                 return (int)$cleanValue;
             }),
-            'paid' => Cashbon::where('user_id', Auth::id())->where('status', 'Disetujui')->whereBetween('tanggal', [$startOfPeriod->format('Y-m-d'), $endOfPeriod->format('Y-m-d')])->sum('jumlah'),
+            'paid' => Cashbon::where('user_id', Auth::id())->where('status', 'Disetujui')->whereBetween('tanggal', [$startOfPeriod->toDateString(), $endOfPeriod->toDateString()])->sum('jumlah'),
+            'bankAccounts' => BankAccount::where('is_active', true)->orderBy('name')->get(['id', 'name', 'type']),
 
             'type' => $type,
         ]);
@@ -339,26 +350,6 @@ class DashboardController extends Controller
     }
 
 
-    public function handleSubmitCashbon(Request $request)
-    {
-        // Validasi input
-        $request->validate([
-            'amount' => 'required|numeric|min:1',
-        ]);
-
-        $amount = $request->input('amount');
-
-        Cashbon::create([
-            'user_id' => Auth::id(),
-            'jumlah' => $amount,
-            'status' => 'Diajukan',
-            'tanggal' => now()->format('Y-m-d'),
-        ]);
-
-        return redirect()->back()->with('success', 'Cashout request of amount ' . $amount . ' has been submitted successfully.');
-    }
-
-
     private function calculateDistance($lat1, $lon1, $lat2, $lon2)
     {
         $earthRadius = 6371000; // Earth radius in meters
@@ -375,3 +366,4 @@ class DashboardController extends Controller
         return $earthRadius * $c; // Distance in meters
     }
 }
+

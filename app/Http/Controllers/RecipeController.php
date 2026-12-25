@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Bahan;
 use App\Models\BahanBaku;
 use App\Models\Menu;
+use App\Models\MenuOption;
 use App\Models\Recipe;
 use App\Models\VariantOption;
 use Illuminate\Http\Request;
@@ -17,7 +18,7 @@ class RecipeController extends Controller
     {
         $recipes = Recipe::with(['bahanBakus', 'menu', 'variantOption'])->get();
         $bahanBakus = BahanBaku::all();
-        $variantOptions = VariantOption::where("price", ">", 0)->get();
+        $variantOptions = VariantOption::with('variant')->get();
 
 
         $menus = Menu::all();
@@ -43,16 +44,27 @@ class RecipeController extends Controller
                 'menu_id' => 'required|exists:menus,id',
                 'rows' => 'required|array|min:1',
                 'rows.*.ingredien_id' => 'required|exists:bahan_bakus,id',
-                'rows.*.quantity' => 'required|numeric|min:0',
+                'rows.*.quantity' => 'required|numeric|gt:0',
                 'rows.*.unit' => 'required|string',
                 'instruction' => 'nullable|string',
                 'variant_id' => 'nullable|exists:variant_options,id',
             ]);
+            if ($unitErrors = $this->unitErrors($data['rows'])) {
+                return back()->withErrors($unitErrors)->withInput();
+            }
+            $variantId = $data['variant_id'] ?? null;
+            if (!$this->variantBelongsToMenu($data['menu_id'], $variantId)) {
+                return back()->withErrors(['variant_id' => 'Variant tidak terdaftar pada menu ini.'])->withInput();
+            }
+            if ($this->recipeExists($data['menu_id'], $variantId)) {
+                return back()->withErrors(['variant_id' => 'Resep untuk menu dan varian ini sudah ada.'])->withInput();
+            }
+
             DB::beginTransaction();
             $recipe = Recipe::create([
                 'menu_id' => $data['menu_id'],
                 'instructions' => $data['instruction'] ?? '',
-                'variant_options_id' => $data['variant_id'] ?? null,
+                'variant_options_id' => $variantId,
             ]);
 
             foreach ($data['rows'] as $row) {
@@ -90,18 +102,29 @@ class RecipeController extends Controller
         $data = $request->validate([
             'rows' => 'required|array|min:1',
             'rows.*.ingredien_id' => 'required|exists:bahan_bakus,id',
-            'rows.*.quantity' => 'required|numeric|min:0',
+            'rows.*.quantity' => 'required|numeric|gt:0',
             'rows.*.unit' => 'required|string',
             'instruction' => 'nullable|string',
             'variant_id' => 'nullable|exists:variant_options,id',
         ]);
+        if ($unitErrors = $this->unitErrors($data['rows'])) {
+            return back()->withErrors($unitErrors)->withInput();
+        }
+
+        $recipe = Recipe::findOrFail($id);
+        $variantId = $data['variant_id'] ?? null;
+        if (!$this->variantBelongsToMenu($recipe->menu_id, $variantId)) {
+            return back()->withErrors(['variant_id' => 'Variant tidak terdaftar pada menu ini.'])->withInput();
+        }
+        if ($this->recipeExists($recipe->menu_id, $variantId, $recipe->id)) {
+            return back()->withErrors(['variant_id' => 'Resep untuk menu dan varian ini sudah ada.'])->withInput();
+        }
 
         try {
             DB::beginTransaction();
-            $recipe = Recipe::findOrFail($id);
             $recipe->update([
                 'instructions' => $data['instruction'] ?? '',
-                'variant_options_id' => $data['variant_id'] ?? null,
+                'variant_options_id' => $variantId,
             ]);
             // Hapus bahan lama
             Bahan::where('recipe_id', $recipe->id)->delete();
@@ -124,6 +147,47 @@ class RecipeController extends Controller
 
     public function destroy($id)
     {
-        // Logic to delete a recipe
+        Recipe::findOrFail($id)->delete();
+
+        return redirect()->route('recipes.index')->with('success', 'Recipe deleted successfully.');
+    }
+
+    private function unitErrors(array $rows): array
+    {
+        $units = BahanBaku::whereIn('id', collect($rows)->pluck('ingredien_id'))
+            ->pluck('satuan', 'id');
+        $errors = [];
+
+        foreach ($rows as $index => $row) {
+            if ((string) $units->get($row['ingredien_id']) !== (string) $row['unit']) {
+                $errors["rows.{$index}.unit"] = 'Satuan resep harus sama dengan satuan bahan baku.';
+            }
+        }
+
+        return $errors;
+    }
+
+    private function variantBelongsToMenu(int $menuId, ?int $variantOptionId): bool
+    {
+        if (!$variantOptionId) {
+            return true;
+        }
+
+        $variantId = VariantOption::whereKey($variantOptionId)->value('variant_id');
+
+        return $variantId && MenuOption::where('menu_id', $menuId)->where('variant_id', $variantId)->exists();
+    }
+
+    private function recipeExists(int $menuId, ?int $variantOptionId, ?int $ignoreId = null): bool
+    {
+        return Recipe::query()
+            ->where('menu_id', $menuId)
+            ->when(
+                $variantOptionId,
+                fn ($q) => $q->where('variant_options_id', $variantOptionId),
+                fn ($q) => $q->whereNull('variant_options_id')
+            )
+            ->when($ignoreId, fn ($q) => $q->where('id', '!=', $ignoreId))
+            ->exists();
     }
 }

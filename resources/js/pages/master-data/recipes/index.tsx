@@ -20,7 +20,7 @@ type RecipesProps = {
     recipes: Recipe[];
     bahanBaku: BahanBaku[];
     menus: Menu[];
-    variantOptions: { id: number; name: string; price: number }[];
+    variantOptions: { id: number; name: string; price: number; variant_id?: number; variant?: { id: number; name: string } }[];
 };
 type HppCellData = {
     bahanBakuList: {
@@ -133,7 +133,7 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
         defaultValues: createDefaultValues(),
     });
 
-    const { control, handleSubmit, reset, watch } = form;
+    const { control, handleSubmit, reset, watch, setValue, getValues } = form;
     const { fields, append, remove } = useFieldArray({
         control,
         name: 'rows',
@@ -141,17 +141,61 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
 
     const [editMode, setEditMode] = useState(false);
     const [editingId, setEditingId] = useState<number | null>(null);
+    const [copySourceId, setCopySourceId] = useState<number | null>(null);
 
     const thead: string[] = ['#', 'Ingredient', 'Quantity', 'Unit', 'Actions'];
 
     const watchedMenuId = watch('menu_id');
     const selectedMenu = useMemo(() => menus.find((m) => m.id === Number(watchedMenuId)), [menus, watchedMenuId]);
+    const menuVariantOptions = useMemo(() => {
+        const variantIds = new Set(
+            ((selectedMenu as any)?.variants ?? [])
+                .map((option: any) => Number(option.variant?.id ?? option.variant_id))
+                .filter(Boolean),
+        );
+
+            return variantOptions.filter((option) => variantIds.has(Number(option.variant_id)));
+    }, [selectedMenu, variantOptions]);
+
+    const recipeCopyOptions = useMemo(
+        () =>
+            recipes
+                .filter((recipe) => recipe.id !== editingId)
+                .map((recipe) => ({
+                    value: recipe.id,
+                    label: `${recipe.menu?.name ?? '-'}${recipe.variant_option ? ` - ${recipe.variant_option.name}` : ''}`,
+                })),
+        [recipes, editingId],
+    );
+
+    const handleCopyRecipe = (recipeId: number | null) => {
+        setCopySourceId(recipeId);
+        if (!recipeId) return;
+
+        const source = recipes.find((recipe) => recipe.id === recipeId);
+        const rawRows = ((source as any)?.bahan_bakus ?? (source as any)?.bahanBakus ?? []) as any[];
+        if (!source || rawRows.length === 0) {
+            window.alert('Resep sumber belum memiliki bahan.');
+            return;
+        }
+
+        reset({
+            ...getValues(),
+            instruction: source.instructions ?? '',
+            rows: rawRows.map((ing) => ({
+                ingredien_id: Number(ing.bahan_baku_id ?? ing.ingredien_id ?? ing.id),
+                quantity: Number(ing.jumlah ?? ing.quantity ?? 1),
+                unit: String(ing.satuan ?? ing.unit ?? ''),
+            })),
+        });
+    };
 
     // Handler reset
     const handleReset = useCallback(() => {
         reset(createDefaultValues());
         setEditMode(false);
         setEditingId(null);
+        setCopySourceId(null);
     }, [reset]);
 
     // ==== Submit
@@ -186,6 +230,7 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
         (recipe: Recipe) => {
             setEditMode(true);
             setEditingId(recipe.id);
+            setCopySourceId(null);
 
             const rawRows = (recipe as any).bahan_bakus ?? (recipe as any).bahanBakus ?? [];
 
@@ -197,10 +242,11 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
                 })) ?? [];
 
             const instructionValue = (recipe as any).instruction ?? (recipe as any).instructions ?? '';
+            const variantId = (recipe as any).variant_options_id ?? (recipe as any).variant_option?.id;
 
             reset({
                 menu_id: Number((recipe as any).menu_id ?? recipe.menu?.id ?? 0),
-                variant_id: (recipe as any).variant_id ? Number((recipe as any).variant_id) : undefined,
+                variant_id: variantId ? Number(variantId) : undefined,
                 instruction: instructionValue,
                 rows:
                     rows.length > 0
@@ -435,6 +481,21 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
 
                 <Form {...form}>
                     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 rounded-xl border bg-white p-4 shadow-sm dark:bg-gray-900">
+                        <div className="space-y-2">
+                            <label className="text-sm font-medium">Copy resep dari menu lain (opsional)</label>
+                            <Select
+                                options={recipeCopyOptions}
+                                value={recipeCopyOptions.find((opt) => opt.value === copySourceId) ?? null}
+                                onChange={(opt) => handleCopyRecipe(opt ? (opt as { value: number }).value : null)}
+                                isClearable
+                                placeholder="Pilih resep sumber..."
+                                menuPosition="fixed"
+                            />
+                            <p className="text-xs text-muted-foreground">
+                                Menyalin bahan dan instruksi ke form ini. Pilih menu/variant tujuan lalu simpan.
+                            </p>
+                        </div>
+
                         {/* Menu */}
                         <FormField
                             control={control}
@@ -471,22 +532,19 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
                                             <FormLabel>Variant (opsional)</FormLabel>
                                             <FormControl>
                                                 <Select
-                                                    options={variantOptions.map((v) => ({
-                                                        label: `${v.name} (${formatRupiah(v.price)})`,
+                                                    options={menuVariantOptions.map((v) => ({
+                                                        label: `${v.variant?.name ? `${v.variant.name} - ` : ''}${v.name} (${formatRupiah(v.price)})`,
                                                         value: v.id,
                                                     }))}
                                                     value={
                                                         field.value
-                                                            ? {
-                                                                  label:
-                                                                      variantOptions.find((v) => v.id === Number(field.value))?.name +
-                                                                      ' (' +
-                                                                      formatRupiah(
-                                                                          variantOptions.find((v) => v.id === Number(field.value))?.price || 0,
-                                                                      ) +
-                                                                      ')',
-                                                                  value: Number(field.value),
-                                                              }
+                                                            ? (() => {
+                                                                  const opt = menuVariantOptions.find((v) => v.id === Number(field.value));
+                                                                  return {
+                                                                      label: `${opt?.variant?.name ? `${opt.variant.name} - ` : ''}${opt?.name ?? ''} (${formatRupiah(opt?.price || 0)})`,
+                                                                      value: Number(field.value),
+                                                                  };
+                                                              })()
                                                             : null
                                                     }
                                                     onChange={(opt) => field.onChange(opt ? (opt as { value: number }).value : undefined)}
@@ -531,7 +589,12 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
                                                                 <Select
                                                                     options={ingredientOptions}
                                                                     value={ingredientOptions.find((opt) => opt.value === field.value) ?? null}
-                                                                    onChange={(opt) => field.onChange(opt ? (opt as { value: number }).value : 0)}
+                                                                    onChange={(opt) => {
+                                                                        const value = opt ? (opt as { value: number }).value : 0;
+                                                                        field.onChange(value);
+                                                                        const bahan = bahanBaku.find((b) => b.id === value);
+                                                                        setValue(`rows.${index}.unit`, bahan?.satuan ?? '');
+                                                                    }}
                                                                     placeholder="Pilih bahan…"
                                                                     menuPosition="fixed"
                                                                 />
@@ -585,7 +648,8 @@ export default function RecipesPage({ recipes, bahanBaku, menus, variantOptions 
                                                                             : null
                                                                     }
                                                                     onChange={(opt) => field.onChange(opt ? (opt as { value: string }).value : '')}
-                                                                    placeholder="Pilih unit…"
+                                                                    placeholder="Otomatis dari bahan"
+                                                                    isDisabled
                                                                     menuPosition="fixed"
                                                                 />
                                                             </FormControl>

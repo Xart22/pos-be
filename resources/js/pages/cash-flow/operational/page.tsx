@@ -1,23 +1,14 @@
-// pages/BahanBakuPage.tsx
+import { DataTable } from '@/components/data-table';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
 import { BreadcrumbItem, Operational } from '@/types';
-import { zodResolver } from '@hookform/resolvers/zod';
-import { Head } from '@inertiajs/react';
-import { useState } from 'react';
-import { useForm } from 'react-hook-form';
-import { z } from 'zod';
-
-// Schema validasi
-const formSchema = z.object({
-    name: z.string().min(1, 'Nama wajib diisi'),
-    harga: z.string().min(1, 'Harga wajib diisi'),
-    deskripsi: z.string().optional(),
-});
-
-type FormValues = z.infer<typeof formSchema>;
+import { Head, router, useForm } from '@inertiajs/react';
+import { ColumnDef } from '@tanstack/react-table';
+import { FormEvent, useState } from 'react';
+import { columns as baseColumns } from './columns';
 
 type OperationalProps = {
     operationals: Operational[];
@@ -31,31 +22,78 @@ const breadcrumbs: BreadcrumbItem[] = [
 ];
 
 export default function OperationalPage({ operationals }: OperationalProps) {
-    const {
-        register,
-        handleSubmit,
-        reset,
-        control,
-        formState: { errors },
-    } = useForm<FormValues>({
-        resolver: zodResolver(formSchema),
+    const [editingId, setEditingId] = useState<number | null>(null);
+    const { data, setData, post, put, processing, errors, reset } = useForm({
+        name: '',
+        harga: '',
+        deskripsi: '',
     });
 
-    const [loading, setLoading] = useState(false);
+    const submit = (e: FormEvent) => {
+        e.preventDefault();
+        const payload = {
+            name: data.name,
+            harga: Number(data.harga),
+            deskripsi: data.deskripsi ?? '',
+        };
 
-    const onSubmit = async (data: FormValues) => {
-        setLoading(true);
-        try {
-            // TODO: Ganti dengan request ke backend
-            console.log('Data dikirim:', data);
-            // reset form setelah submit
-            reset();
-        } catch (error) {
-            console.error('Gagal kirim:', error);
-        } finally {
-            setLoading(false);
+        if (editingId) {
+            put(`/cash-flow/operational/${editingId}`, {
+                ...payload,
+                preserveScroll: true,
+                onSuccess: () => {
+                    setEditingId(null);
+                    reset();
+                },
+            });
+            return;
         }
+        post('/cash-flow/operational', {
+            ...payload,
+            preserveScroll: true,
+            onSuccess: () => reset(),
+        });
     };
+
+    const handleEdit = (item: Operational) => {
+        setEditingId(item.id);
+        setData({
+            name: item.name,
+            harga: String(item.harga ?? 0),
+            deskripsi: item.description ?? '',
+        });
+    };
+
+    const cancelEdit = () => {
+        setEditingId(null);
+        reset();
+    };
+
+    const columns: ColumnDef<Operational>[] = [
+        ...baseColumns,
+        {
+            id: 'actions',
+            header: 'Aksi',
+            cell: ({ row }) => (
+                <div className="flex gap-2">
+                    <Button size="sm" className="bg-yellow-500 text-white hover:bg-yellow-600" onClick={() => handleEdit(row.original)}>
+                        Edit
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="destructive"
+                        onClick={() => {
+                            if (confirm('Hapus biaya operational ini?')) {
+                                router.delete(`/cash-flow/operational/${row.original.id}`, { preserveScroll: true });
+                            }
+                        }}
+                    >
+                        Hapus
+                    </Button>
+                </div>
+            ),
+        },
+    ];
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
@@ -64,39 +102,52 @@ export default function OperationalPage({ operationals }: OperationalProps) {
             <div className="flex flex-col gap-4 p-4">
                 <h1 className="text-2xl font-bold">Operational</h1>
 
-                {/* === Form Input Bahan Baku Baru === */}
-                <form onSubmit={handleSubmit(onSubmit)} className="space-y-4 rounded-xl border bg-white p-4 shadow-sm dark:bg-gray-900">
+                <form onSubmit={submit} className="space-y-4 rounded-xl border bg-white p-4 shadow-sm dark:bg-gray-900">
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <div>
                             <label className="mb-1 block">Nama</label>
-                            <Input {...register('name')} placeholder="Contoh: Listrik" />
-                            {errors.name && <p className="text-sm text-red-500">{errors.name.message}</p>}
+                            <Input value={data.name} onChange={(e) => setData('name', e.target.value)} placeholder="Contoh: Listrik" />
+                            {errors.name && <p className="text-sm text-red-500">{errors.name}</p>}
                         </div>
                         <div>
                             <label className="mb-1 block">Harga</label>
-                            <Input type="number" {...register('harga')} placeholder="Contoh: 50000" />
-                            {errors.harga && <p className="text-sm text-red-500">{errors.harga.message}</p>}
+                            <CurrencyInput
+                                value={data.harga}
+                                onValueChange={(value) => setData('harga', String(value))}
+                                placeholder="Contoh: 50000"
+                            />
+                            {errors.harga && <p className="text-sm text-red-500">{errors.harga}</p>}
                         </div>
                         <div className="md:col-span-2">
                             <label className="mb-1 block">Deskripsi</label>
-                            <Textarea {...register('deskripsi')} placeholder="Opsional: keterangan bahan baku" />
+                            <Textarea
+                                value={data.deskripsi}
+                                onChange={(e) => setData('deskripsi', e.target.value)}
+                                placeholder="Opsional: keterangan biaya"
+                            />
+                            {errors.deskripsi && <p className="text-sm text-red-500">{errors.deskripsi}</p>}
                         </div>
                     </div>
-                    <div className="flex justify-end">
-                        <Button type="submit" disabled={loading}>
-                            {loading ? 'Menyimpan...' : 'Simpan'}
+                    <div className="flex justify-end gap-2">
+                        {editingId && (
+                            <Button type="button" variant="secondary" onClick={cancelEdit} disabled={processing}>
+                                Batal
+                            </Button>
+                        )}
+                        <Button type="submit" disabled={processing}>
+                            {processing ? 'Menyimpan...' : editingId ? 'Update' : 'Simpan'}
                         </Button>
                     </div>
                 </form>
 
-                {/* === Table Daftar Bahan Baku === */}
-                <div className="mt-6 rounded-xl border border-border">
-                    <div className="px-4 py-8 md:px-8">
-                        Total :
+                <div className="rounded-xl border border-border p-4">
+                    <div className="mb-4 text-right font-medium">
+                        Total:{' '}
                         {operationals
-                            .reduce((sum, item) => sum + Number(item.price), 0)
+                            .reduce((sum, item) => sum + Number(item.harga), 0)
                             .toLocaleString('id-ID', { style: 'currency', currency: 'IDR' })}
                     </div>
+                    <DataTable columns={columns} data={operationals} enableSearching filterColumn={['name', 'description']} />
                 </div>
             </div>
         </AppLayout>

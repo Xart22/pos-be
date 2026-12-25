@@ -1,12 +1,13 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Head, router } from '@inertiajs/react';
-import { useCallback, useEffect, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Resolver, useFieldArray, useForm } from 'react-hook-form';
 import Select from 'react-select';
 import { z } from 'zod';
 
 import { DataTable } from '@/components/data-table';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -17,6 +18,7 @@ import { BahanBaku, BreadcrumbItem, CashOut } from '@/types';
 
 type CashOutProps = {
     bahanBaku: BahanBaku[];
+    bankAccounts: { id: number; name: string; type: string }[];
     cashOutData: CashOut[]; // Tambahkan tipe untuk data cash out
 };
 
@@ -24,11 +26,12 @@ const breadcrumbs: BreadcrumbItem[] = [{ title: 'Cash Out', href: '/cash-flow/ca
 
 // ==== Schema
 const rowSchema = z.object({
-    bahan_baku_id: z.number({ error: 'Bahan baku wajib dipilih' }).min(1, { message: 'Bahan baku wajib dipilih' }),
-    quantity: z.coerce.number({ error: 'Quantity harus berupa angka' }).gt(0, { message: 'Quantity harus > 0' }),
-    satuan: z.string({ error: 'Satuan wajib diisi' }).min(1, { message: 'Satuan wajib diisi' }),
-    harga: z.coerce.number({ error: 'Harga harus berupa angka' }).gt(0, { message: 'Harga harus > 0' }),
-    total: z.coerce.number({ error: 'Total harus berupa angka' }).gt(0, { message: 'Total harus > 0' }),
+    bahan_baku_id: z.coerce.number({ error: 'Bahan baku tidak valid' }).min(0),
+    quantity: z.coerce.number({ error: 'Quantity harus berupa angka' }).min(0),
+    satuan: z.string(),
+    per_unit: z.coerce.number({ error: 'Per Unit harus berupa angka' }).min(0),
+    harga: z.coerce.number({ error: 'Harga harus berupa angka' }).min(0),
+    total: z.coerce.number({ error: 'Total harus berupa angka' }).min(0),
 });
 
 const formSchema = z.object({
@@ -38,6 +41,7 @@ const formSchema = z.object({
     description: z.string({ error: 'Deskripsi wajib diisi' }).min(1, { message: 'Deskripsi wajib diisi' }),
     kategori: z.string(),
     source: z.string(),
+    bank_account_id: z.string().optional(),
 });
 
 type FormValues = z.infer<typeof formSchema>;
@@ -46,6 +50,7 @@ const createDefaultRow = () => ({
     bahan_baku_id: 0,
     quantity: 0,
     satuan: '',
+    per_unit: 0,
     harga: 0,
     total: 0,
 });
@@ -57,9 +62,10 @@ const createDefaultValues = (): FormValues => ({
     description: '',
     kategori: '',
     source: '',
+    bank_account_id: '',
 });
 
-export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
+export default function CashOutPage({ bahanBaku, bankAccounts, cashOutData }: CashOutProps) {
     // Options select bahan baku
     const ingredientOptions = useMemo(
         () =>
@@ -83,8 +89,11 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
         name: 'rows',
     });
 
+    const [jenis, setJenis] = useState<'Bahan' | 'Non-Stok'>('Bahan');
+
     // Watch ALL rows - ini penting untuk trigger recalculation
     const watchedRows = watch('rows');
+    const watchedSource = watch('source');
 
     // Hitung grand total otomatis dari semua baris
     // Gunakan JSON.stringify untuk deep comparison agar perubahan nilai di dalam rows ter-detect
@@ -99,21 +108,25 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
         return total;
     }, [JSON.stringify(watchedRows)]);
 
-    // Sinkronkan grandTotal ke field "total" secara otomatis
+    // Sinkronkan grandTotal ke field "total" hanya untuk pembelian bahan.
     useEffect(() => {
-        setValue('total', grandTotal, { shouldDirty: false });
-    }, [grandTotal, setValue]);
+        if (jenis === 'Bahan') {
+            setValue('total', grandTotal, { shouldDirty: false });
+        }
+    }, [grandTotal, jenis, setValue]);
 
     const handleReset = useCallback(() => {
         reset(createDefaultValues());
+        setJenis('Bahan');
     }, [reset]);
 
     // Helper function untuk menghitung total per baris
     const calculateRowTotal = useCallback(
-        (quantity: number, harga: number, bahanId: number) => {
+        (quantity: number, harga: number, bahanId: number, perUnit?: number) => {
             const bahan = bahanBaku.find((b) => b.id === bahanId);
             if (bahan && bahanId > 0) {
-                const realQty = bahan.per_unit > 0 ? quantity / bahan.per_unit : quantity;
+                const divisor = perUnit && perUnit > 0 ? perUnit : bahan.per_unit;
+                const realQty = divisor > 0 ? quantity / divisor : quantity;
                 const total = harga * realQty;
                 return total;
             }
@@ -123,15 +136,42 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
     );
 
     const onSubmit = (data: FormValues) => {
-        const payload: FormValues = {
+        const selectedRows = (data.rows ?? []).filter((r) => Number(r.bahan_baku_id) > 0);
+
+        if (jenis === 'Bahan') {
+            if (selectedRows.length === 0) {
+                window.alert('Pilih minimal satu bahan baku, atau ubah jenis ke pengeluaran non-stok.');
+                return;
+            }
+            const invalid = selectedRows.some((r) => Number(r.quantity) <= 0 || Number(r.per_unit) < 1 || Number(r.harga) <= 0);
+            if (invalid) {
+                window.alert('Quantity, per unit, dan harga bahan harus valid.');
+                return;
+            }
+        } else if (Number(data.total) <= 0) {
+            window.alert('Total pengeluaran non-stok harus > 0.');
+            return;
+        }
+
+        if (data.source === 'Debit' && !data.bank_account_id) {
+            window.alert('Pilih rekening bank untuk Cash Out Debit.');
+            return;
+        }
+
+        const payload = {
             ...data,
-            rows: data.rows?.map((r) => ({
-                ...r,
-                bahan_baku_id: Number(r.bahan_baku_id),
-                quantity: Number(r.quantity),
-                harga: Number(r.harga),
-                total: Number(r.total),
-            })),
+            bank_account_id: data.source === 'Debit' ? Number(data.bank_account_id) : null,
+            rows:
+                jenis === 'Bahan'
+                    ? selectedRows.map((r) => ({
+                          ...r,
+                          bahan_baku_id: Number(r.bahan_baku_id),
+                          quantity: Number(r.quantity),
+                          per_unit: Number(r.per_unit),
+                          harga: Number(r.harga),
+                          total: Number(r.total),
+                      }))
+                    : [],
             total: Number(data.total),
         };
 
@@ -148,7 +188,9 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
             <div className="flex h-full flex-1 flex-col gap-4 rounded-xl p-4">
                 <div className="flex flex-col gap-1">
                     <h1 className="text-2xl font-bold tracking-tight">Cash Out</h1>
-                    <p className="text-sm text-muted-foreground">Catat pengeluaran bahan baku dengan rapi dan biarkan sistem yang hitung totalnya.</p>
+                    <p className="text-sm text-muted-foreground">
+                        Catat pembelian bahan baku (menambah stok) atau pengeluaran kas non-stok seperti ojek, parkir, dan operasional (tidak mengubah stok).
+                    </p>
                 </div>
                 <Form {...form}>
                     <form onSubmit={handleSubmit(onSubmit)} className="space-y-6 rounded-xl border bg-white p-4 shadow-sm dark:bg-gray-900">
@@ -160,18 +202,46 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                                 <FormItem>
                                     <FormLabel>Tanggal</FormLabel>
                                     <FormControl>
-                                        <Input type="date" {...field} />
+                                        <Input type="date" {...field} readOnly className="bg-muted/60" />
                                     </FormControl>
+                                    <p className="text-xs text-muted-foreground">
+                                        Tanggal dikunci ke hari operasional drawer aktif (atau hari operasional saat ini untuk Debit).
+                                    </p>
                                     <FormMessage />
                                 </FormItem>
                             )}
                         />
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-medium">Jenis Cash Out:</span>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={jenis === 'Bahan' ? 'default' : 'outline'}
+                                onClick={() => setJenis('Bahan')}
+                            >
+                                Pembelian Bahan (Tambah Stok)
+                            </Button>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant={jenis === 'Non-Stok' ? 'default' : 'outline'}
+                                onClick={() => {
+                                    setJenis('Non-Stok');
+                                    setValue('total', 0);
+                                }}
+                            >
+                                Non-Stok (Ojek, Parkir, dll)
+                            </Button>
+                        </div>
+
+                        {jenis === 'Bahan' && (
+                            <>
                         {/* TABLE */}
                         <div className="w-full overflow-x-auto rounded-lg border bg-muted/10">
                             <table className="w-full table-auto border-collapse text-sm">
                                 <thead className="bg-muted/60 text-center">
                                     <tr className="border-b">
-                                        {['#', 'Bahan Baku', 'Quantity', 'Unit', 'Harga', 'Total', 'Actions'].map((item) => (
+                                        {['#', 'Bahan Baku', 'Quantity', 'Unit', 'Per Unit', 'Harga', 'Total', 'Actions'].map((item) => (
                                             <th key={item} className="px-3 py-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
                                                 {item}
                                             </th>
@@ -208,12 +278,14 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
 
                                                                             if (bahan) {
                                                                                 setValue(`rows.${index}.satuan`, bahan.satuan);
+                                                                                setValue(`rows.${index}.per_unit`, bahan.per_unit);
                                                                                 setValue(`rows.${index}.harga`, bahan.harga);
 
-                                                                                const total = calculateRowTotal(qty, bahan.harga, value);
+                                                                                const total = calculateRowTotal(qty, bahan.harga, value, bahan.per_unit);
                                                                                 setValue(`rows.${index}.total`, total);
                                                                             } else {
                                                                                 setValue(`rows.${index}.satuan`, '');
+                                                                                setValue(`rows.${index}.per_unit`, 0);
                                                                                 setValue(`rows.${index}.harga`, 0);
                                                                                 setValue(`rows.${index}.total`, 0);
                                                                             }
@@ -247,8 +319,9 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
 
                                                                             const harga = Number(watch(`rows.${index}.harga`)) || 0;
                                                                             const bahanId = Number(watch(`rows.${index}.bahan_baku_id`)) || 0;
+                                                                            const perUnit = Number(watch(`rows.${index}.per_unit`)) || 0;
 
-                                                                            const total = calculateRowTotal(quantity, harga, bahanId);
+                                                                            const total = calculateRowTotal(quantity, harga, bahanId, perUnit);
                                                                             setValue(`rows.${index}.total`, total);
                                                                         }}
                                                                         placeholder="0"
@@ -283,6 +356,40 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                                                     />
                                                 </td>
 
+                                                {/* PER UNIT */}
+                                                <td className="min-w-[120px] px-3 py-2 align-middle">
+                                                    <FormField
+                                                        control={control}
+                                                        name={`rows.${index}.per_unit`}
+                                                        render={({ field }) => (
+                                                            <FormItem>
+                                                                <FormControl>
+                                                                    <Input
+                                                                        type="number"
+                                                                        step="any"
+                                                                        inputMode="decimal"
+                                                                        value={field.value ?? ''}
+                                                                        onChange={(e) => {
+                                                                            const perUnit = Number(e.target.value) || 0;
+                                                                            field.onChange(perUnit);
+
+                                                                            const quantity = Number(watch(`rows.${index}.quantity`)) || 0;
+                                                                            const harga = Number(watch(`rows.${index}.harga`)) || 0;
+                                                                            const bahanId = Number(watch(`rows.${index}.bahan_baku_id`)) || 0;
+
+                                                                            const total = calculateRowTotal(quantity, harga, bahanId, perUnit);
+                                                                            setValue(`rows.${index}.total`, total);
+                                                                        }}
+                                                                        placeholder="Per unit"
+                                                                        className="text-right"
+                                                                    />
+                                                                </FormControl>
+                                                                <FormMessage />
+                                                            </FormItem>
+                                                        )}
+                                                    />
+                                                </td>
+
                                                 {/* HARGA */}
                                                 <td className="min-w-[140px] px-3 py-2 align-middle">
                                                     <FormField
@@ -291,17 +398,16 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                                                         render={({ field }) => (
                                                             <FormItem className="text-left">
                                                                 <FormControl>
-                                                                    <Input
-                                                                        type="number"
-                                                                        value={field.value ?? ''}
-                                                                        onChange={(e) => {
-                                                                            const harga = Number(e.target.value) || 0;
+                                                                    <CurrencyInput
+                                                                        value={field.value}
+                                                                        onValueChange={(harga) => {
                                                                             field.onChange(harga);
 
                                                                             const quantity = Number(watch(`rows.${index}.quantity`)) || 0;
                                                                             const bahanId = Number(watch(`rows.${index}.bahan_baku_id`)) || 0;
+                                                                            const perUnit = Number(watch(`rows.${index}.per_unit`)) || 0;
 
-                                                                            const total = calculateRowTotal(quantity, harga, bahanId);
+                                                                            const total = calculateRowTotal(quantity, harga, bahanId, perUnit);
                                                                             setValue(`rows.${index}.total`, total);
                                                                         }}
                                                                         placeholder="Harga"
@@ -378,6 +484,33 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                                 Reset Form
                             </Button>
                         </div>
+                            </>
+                        )}
+
+                        {jenis === 'Non-Stok' && (
+                            <div className="space-y-2 rounded-lg border bg-muted/10 p-4">
+                                <label className="text-sm font-medium">Total Pengeluaran</label>
+                                <FormField
+                                    control={control}
+                                    name="total"
+                                    render={({ field }) => (
+                                        <FormItem>
+                                            <FormControl>
+                                                <CurrencyInput
+                                                    value={Number(field.value) || 0}
+                                                    onValueChange={(value) => field.onChange(value)}
+                                                    placeholder="Contoh: 15000"
+                                                />
+                                            </FormControl>
+                                            <FormMessage />
+                                        </FormItem>
+                                    )}
+                                />
+                                <p className="text-xs text-muted-foreground">
+                                    Pengeluaran non-stok tidak mengubah stok bahan baku. Sumber Cash akan mengurangi expected cash drawer aktif.
+                                </p>
+                            </div>
+                        )}
 
                         {/* KATEGORI */}
                         <FormField
@@ -447,6 +580,38 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                             )}
                         />
 
+                        {watchedSource === 'Debit' && (
+                            <FormField
+                                control={control}
+                                name="bank_account_id"
+                                render={({ field }) => (
+                                    <FormItem>
+                                        <FormLabel>Rekening Bank (wajib untuk Debit)</FormLabel>
+                                        <FormControl>
+                                            <select
+                                                className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                                                value={field.value ?? ''}
+                                                onChange={(e) => field.onChange(e.target.value)}
+                                            >
+                                                <option value="">Pilih rekening</option>
+                                                {bankAccounts.map((account) => (
+                                                    <option key={account.id} value={account.id}>
+                                                        {account.name} ({account.type})
+                                                    </option>
+                                                ))}
+                                            </select>
+                                        </FormControl>
+                                        {bankAccounts.length === 0 && (
+                                            <p className="text-xs text-red-500">
+                                                Belum ada rekening aktif. Tambahkan di CashFlow &gt; Rekening & Bank.
+                                            </p>
+                                        )}
+                                        <FormMessage />
+                                    </FormItem>
+                                )}
+                            />
+                        )}
+
                         {/* DESCRIPTION */}
                         <FormField
                             control={control}
@@ -466,20 +631,22 @@ export default function CashOutPage({ bahanBaku, cashOutData }: CashOutProps) {
                             )}
                         />
 
-                        {/* TOTAL (sinkron dengan grandTotal, read-only) */}
-                        <FormField
-                            control={control}
-                            name="total"
-                            render={({ field }) => (
-                                <FormItem>
-                                    <FormLabel>Total Cash Out</FormLabel>
-                                    <FormControl>
-                                        <Input {...field} value={grandTotal} readOnly className="bg-muted/60 font-semibold" />
-                                    </FormControl>
-                                    <FormMessage />
-                                </FormItem>
-                            )}
-                        />
+                        {/* TOTAL pembelian bahan (sinkron dengan grandTotal, read-only) */}
+                        {jenis === 'Bahan' && (
+                            <FormField
+                                control={control}
+                                name="total"
+                                render={({ field }) => (
+                                    <FormItem>
+                                        <FormLabel>Total Cash Out</FormLabel>
+                                        <FormControl>
+                                            <Input {...field} value={grandTotal} readOnly className="bg-muted/60 font-semibold" />
+                                        </FormControl>
+                                        <FormMessage />
+                                    </FormItem>
+                                )}
+                            />
+                        )}
 
                         <div className="flex justify-end gap-2">
                             <Button type="submit">Simpan Cash Out</Button>

@@ -30,13 +30,14 @@ class CheckBahanBaku extends Command
     {
         $bahan = BahanBaku::where('per_unit', '!=', 0)->get();
         $textMassage = "Stok Bahan Baku yang hampir habis:\n\n";
-        $apiKey = env('WAHA_API_KEY', '');
-        $number = env('WAHA_CHAT_ID', '');
+        $apiKey = config('services.waha.api_key');
+        $number = config('services.waha.chat_id');
+        $baseUrl = rtrim(config('services.waha.base_url'), '/');
         try {
             Http::withHeaders([
                 'X-Api-Key' => $apiKey,
             ])->post(
-                'https://waha.outsidecoffee.id/api/startTyping',
+                "{$baseUrl}/api/startTyping",
                 [
                     'chatId' => $number,
                     'session' => 'default',
@@ -63,7 +64,7 @@ class CheckBahanBaku extends Command
         Http::withHeaders([
             'X-Api-Key' => $apiKey,
         ])->post(
-            'https://waha.outsidecoffee.id/api/stopTyping',
+            "{$baseUrl}/api/stopTyping",
             [
                 'chatId' => $number,
                 'session' => 'default',
@@ -76,7 +77,7 @@ class CheckBahanBaku extends Command
                 Http::withHeaders([
                     'X-Api-Key' => $apiKey,
                 ])->post(
-                    'https://waha.outsidecoffee.id/api/sendText',
+                    "{$baseUrl}/api/sendText",
                     [
                         'chatId' => $number,
                         'text' => $textMassage,

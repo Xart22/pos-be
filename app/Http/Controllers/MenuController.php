@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Category;
 use App\Models\Menu;
+use App\Models\MenuOption;
+use App\Models\Variant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -25,6 +27,7 @@ class MenuController extends Controller
         return Inertia::render('master-data/menu/index', [
             'menus' => $menus,
             'categories' => $categories,
+            'variants' => Variant::orderBy('name')->get(),
         ]);
     }
 
@@ -40,7 +43,10 @@ class MenuController extends Controller
             'is_online' => 'required|boolean',
             'image' => 'nullable|string|max:2048',
             'image_file' => 'nullable|image|max:5120',
+            'variants' => 'nullable|json',
         ]);
+
+        $variants = $this->validatedVariants($validated['variants'] ?? null);
 
         try {
             DB::beginTransaction();
@@ -51,7 +57,7 @@ class MenuController extends Controller
                 $imagePath = 'storage/' . $path;
             }
 
-            Menu::create([
+            $menu = Menu::create([
                 'category_id' => $validated['category_id'],
                 'name' => $validated['name'],
                 'price' => $validated['price'],
@@ -62,6 +68,7 @@ class MenuController extends Controller
                 'is_active' => $validated['is_active'],
                 'is_online' => $validated['is_online'],
             ]);
+            $this->syncVariants($menu, $variants);
 
             DB::commit();
 
@@ -91,7 +98,10 @@ class MenuController extends Controller
             'is_online' => 'required|boolean',
             'image' => 'nullable|string|max:2048',
             'image_file' => 'nullable|image|max:5120',
+            'variants' => 'nullable|json',
         ]);
+
+        $variants = $this->validatedVariants($validated['variants'] ?? null);
 
         try {
             DB::beginTransaction();
@@ -113,6 +123,7 @@ class MenuController extends Controller
                 'is_active' => $validated['is_active'],
                 'is_online' => $validated['is_online'],
             ]);
+            $this->syncVariants($menu, $variants);
 
             DB::commit();
 
@@ -134,5 +145,34 @@ class MenuController extends Controller
         $menu->delete();
 
         return redirect()->route('menu.index')->with('success', 'Menu berhasil dihapus.');
+    }
+
+    private function validatedVariants(?string $json): array
+    {
+        $variants = json_decode($json ?: '[]', true);
+        if (!is_array($variants)) {
+            $variants = [];
+        }
+
+        validator(['variants' => $variants], [
+            'variants' => 'array',
+            'variants.*.variant_id' => 'required|integer|exists:variants,id',
+            'variants.*.position' => 'nullable|integer|min:0',
+        ])->validate();
+
+        return $variants;
+    }
+
+    private function syncVariants(Menu $menu, array $variants): void
+    {
+        MenuOption::where('menu_id', $menu->id)->delete();
+
+        foreach (array_values($variants) as $index => $variant) {
+            MenuOption::create([
+                'menu_id' => $menu->id,
+                'variant_id' => $variant['variant_id'],
+                'position' => $variant['position'] ?? $index,
+            ]);
+        }
     }
 }

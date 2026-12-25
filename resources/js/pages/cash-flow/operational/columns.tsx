@@ -1,5 +1,5 @@
 import { DataTableColumnHeader } from '@/components/data-table-column-header';
-import { convertToRupiah } from '@/lib/utils';
+import formatRupiah from '@/helper/formatRupiah';
 import { Operational } from '@/types';
 import { ColumnDef } from '@tanstack/react-table';
 
@@ -18,11 +18,11 @@ export const columns: ColumnDef<Operational>[] = [
     {
         accessorKey: 'harga',
         header: ({ column }) => <DataTableColumnHeader column={column} title="Harga" />,
-        cell: ({ row }) => <div className="font-medium">{convertToRupiah(row.getValue('harga') as string, 'Rp. ')}</div>,
+        cell: ({ row }) => <div className="font-medium">{formatRupiah(Number(row.getValue('harga') ?? 0))}</div>,
     },
     {
-        accessorKey: 'deskripsi',
+        accessorKey: 'description',
         header: ({ column }) => <DataTableColumnHeader column={column} title="Deskripsi" />,
-        cell: ({ row }) => <div className="font-medium">{row.getValue('deskripsi')}</div>,
+        cell: ({ row }) => <div className="font-medium">{row.getValue('description')}</div>,
     },
 ];

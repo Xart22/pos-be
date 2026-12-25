@@ -3,178 +3,76 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use App\Models\BahanBaku;
-use App\Models\CashDrawer;
-use App\Models\Menu;
-use App\Models\PoolPrintKitchen;
 use App\Models\Transaction;
-use App\Models\TransactionDetail;
-use App\Models\TransactionDetailVariant;
-use App\Models\VariantOption;
+use App\Services\CashDrawerService;
+use App\Services\TransactionService;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class TransactionController extends Controller
 {
+    public function __construct(
+        private TransactionService $transactions,
+        private CashDrawerService $drawers,
+    ) {}
 
     public function getOrderNumber()
     {
-        $countToday = Transaction::whereDate('created_at', now())->count();
-        $countToday = str_pad($countToday + 1, 3, '0', STR_PAD_LEFT);
-        //format 250325-0001
-        $todayDate = now()->format('dmy');
-        $orderNumber = "S{$todayDate}-{$countToday}";
+        $prefix = 'S' . now()->format('dmy') . '-';
+        $max = Transaction::where('order_id', 'like', $prefix . '%')
+            ->pluck('order_id')
+            ->map(fn ($id) => (int) substr($id, strlen($prefix)))
+            ->max() ?? 0;
+        $next = str_pad((string) ($max + 1), 3, '0', STR_PAD_LEFT);
+        $orderNumber = $prefix . $next;
+
         return response()->json([
             'message' => 'Order number generated successfully',
             'order_number' => $orderNumber
         ]);
     }
 
-
-
     public function processTransaction(Request $request)
     {
+        $this->drawers->assertOpen();
+
+        if ($request->filled('payment_method')) {
+            $request->merge(['payment_method' => strtoupper((string) $request->input('payment_method'))]);
+        }
+
+        $validated = $request->validate([
+            'transaction_id' => 'required|string|max:255|unique:transactions,order_id',
+            'promo_id' => 'nullable|exists:promos,id',
+            'type' => 'required|in:DINE_IN,TAKE_AWAY,GOFOOD,GRABFOOD,SHOPPEFOOD',
+            'status' => 'nullable|in:PROCESS,READY',
+            'table_number' => 'nullable|integer',
+            'customer_name' => 'nullable|string|max:255',
+            'payment_method' => 'nullable|in:CASH,TRANSFER,QRIS',
+            'cash' => 'nullable|numeric|min:0',
+            'change' => 'nullable|numeric|min:0',
+            'discount' => 'nullable|numeric|min:0',
+            'total' => 'nullable|numeric|min:0',
+            'sub_total' => 'nullable|numeric|min:0',
+            'payment_proof' => 'nullable|string|max:2048',
+            'items' => 'required|array|min:1',
+            'items.*.menu_id' => 'required|exists:menus,id',
+            'items.*.quantity' => 'required|integer|min:1',
+            'items.*.options' => 'nullable|array',
+            'items.*.options.*.variant_id' => 'required|exists:variants,id',
+            'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+        ]);
+
         try {
-            $transactions = [
-                'order_id'       => $request->input('transaction_id'),
-                'user_id'        => 1,
-                'promo_id'       => $request->input('promo_id', null),
-                'type'           => $request->input('type'),
-                'status'         => $request->input('status', 'PROCESS'),
-                'table_number'   => $request->input('table_number', null),
-                'customer_name'  => $request->input('customer_name', null),
-                'payment_method' => $request->input('payment_method', 'CASH'),
-                'cash'           => $request->input('cash', 0),
-                'change'         => $request->input('change', 0),
-                'discount'       => $request->input('discount', 0),
-                'total_price'    => $request->input('total'),
-                'payment_proof'  => $request->input('payment_proof', null),
-                'sub_total'      => $request->input('sub_total', 0),
-            ];
-
-            $items        = $request->input('items', []);
-            $foodCategory = [2, 3, 4, 5, 6, 7, 8, 9, 18];
-            $discountAmount = (float) $request->input('discount', 0);
-            $totalAmount = (float) $request->input('total', 0);
-            $isFullDiscount = $totalAmount > 0 && abs($discountAmount - $totalAmount) < 0.01;
-
-            DB::beginTransaction();
-
-            // ==========================
-            // 1. SIMPAN TRANSAKSI
-            // ==========================
-            $transactionId = Transaction::create($transactions)->id;
-
-            // ==========================
-            // 2. PRELOAD MENU & VARIANT OPTION (HEMAT QUERY)
-            // ==========================
-            $menuIds = collect($items)->pluck('menu_id')->unique()->values();
-
-            $menus = Menu::with([
-                'recipes.bahanBakus.bahanBaku',
-            ])->whereIn('id', $menuIds)->get()->keyBy('id');
-
-            $variantOptionIds = collect($items)
-                ->flatMap(fn($item) => collect($item['options'] ?? [])->pluck('variant_option_id'))
-                ->filter()
-                ->unique()
-                ->values();
-
-            $variantOptions = VariantOption::whereIn('id', $variantOptionIds)
-                ->get()
-                ->keyBy('id');
-
-            // ==========================
-            // 3. LOOP ITEM TRANSAKSI
-            // ==========================
-            $hasFoodItem = false;  // flag: apakah ada item kategori makanan
-
-            foreach ($items as $item) {
-                $quantity = (int) ($item['quantity'] ?? 0);
-                $menuId   = $item['menu_id'];
-
-                // Simpan detail
-                $transactionDetail = TransactionDetail::create([
-                    'transaction_id' => $transactionId,
-                    'menu_id'        => $menuId,
-                    'quantity'       => $quantity,
-                ]);
-
-                // Kurangi stok MENU (stok display)
-                Menu::where('id', $menuId)->decrement('stock', $quantity);
-
-                // Simpan varian yang dipilih
-                $options = $item['options'] ?? [];
-                foreach ($options as $option) {
-                    TransactionDetailVariant::create([
-                        'transaction_detail_id' => $transactionDetail->id,
-                        'variant_id'            => $option['variant_id'],
-                        'variant_options_id'    => $option['variant_option_id'],
-                    ]);
-                }
-
-                // Cek apakah menu ini masuk kategori makanan
-                $menu = $menus->get($menuId);
-                if ($menu && in_array($menu->category_id, $foodCategory)) {
-                    $hasFoodItem = true;
-                }
-
-                // ==================================
-                // 4. KURANGI STOK BAHAN BAKU (INTI)
-                // ==================================
-                if (!$menu || $quantity <= 0) {
-                    continue;
-                }
-
-                $selectedOptionNames = collect($options)
-                    ->map(fn($opt) => optional($variantOptions->get($opt['variant_option_id'] ?? null))->name)
-                    ->filter()
-                    ->map(fn($name) => Str::lower($name))
-                    ->values();
-
-                $recipe = null;
-
-                if ($selectedOptionNames->contains(fn($n) => Str::contains($n, 'large'))) {
-                    $recipe = $menu->recipes->firstWhere('variant_options_id', '!=', null);
-                } elseif ($selectedOptionNames->contains(fn($n) => Str::contains($n, 'reguler'))) {
-                    $recipe = $menu->recipes->first();
-                } else {
-                    $recipe = $menu->recipes->first();
-                }
-
-                if (!$recipe) continue;
-                $redeemNotAllowed = [4, 11, 10];
-                foreach ($recipe->bahanBakus as $bahanResep) {
-                    if ($isFullDiscount && in_array($bahanResep->bahan_baku_id, $redeemNotAllowed)) {
-                        continue;
-                    }
-                    BahanBaku::where('id', $bahanResep->bahan_baku_id)
-                        ->decrement('stock', (float) $bahanResep->jumlah * $quantity);
-                }
-            }
-
-            // ==========================
-            // 5. INSERT KE POOL KITCHEN
-            // Hanya jika ada minimal 1 item kategori makanan
-            // ==========================
-            if ($hasFoodItem) {
-                PoolPrintKitchen::create([
-                    'transaction_id' => $transactionId,
-                    'printed'        => false,
-                ]);
-            }
-
-            DB::commit();
+            $this->transactions->process($validated);
 
             return response()->json([
                 'message' => 'Transaction processed successfully',
                 'data'    => $request->all(),
             ]);
+        } catch (ValidationException $th) {
+            throw $th;
         } catch (\Throwable $th) {
-            DB::rollBack();
-
             return response()->json([
                 'message' => 'Failed to process transaction',
                 'error'   => $th->getMessage(),
@@ -182,23 +80,173 @@ class TransactionController extends Controller
         }
     }
 
+    public function openBill(Request $request)
+    {
+        $this->drawers->assertOpen();
+
+        $validated = $request->validate([
+            'transaction_id' => 'required|string|max:255|unique:transactions,order_id',
+            'type' => 'required|in:DINE_IN,TAKE_AWAY,GOFOOD,GRABFOOD,SHOPPEFOOD',
+            'table_number' => 'nullable|integer',
+            'customer_name' => 'nullable|string|max:255',
+            'discount' => 'nullable|numeric|min:0',
+            'total' => 'nullable|numeric|min:0',
+            'sub_total' => 'nullable|numeric|min:0',
+            'items' => 'required|array|min:1',
+            'items.*.menu_id' => 'required|exists:menus,id',
+            'items.*.quantity' => 'required|integer|min:1',
+            'items.*.options' => 'nullable|array',
+            'items.*.options.*.variant_id' => 'required|exists:variants,id',
+            'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+        ]);
+
+        try {
+            $transaction = $this->transactions->openBill($validated);
+
+            return response()->json([
+                'message' => 'Open bill created successfully',
+                'order_id' => $transaction->order_id,
+            ], 201);
+        } catch (ValidationException $th) {
+            throw $th;
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => 'Failed to create open bill',
+                'error' => $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function getOpenBills()
+    {
+        $transactions = Transaction::where('payment_status', 'UNPAID')
+            ->with(['details.menu', 'details.variants'])
+            ->oldest()
+            ->get();
+
+        $data = $transactions->map(fn ($transaction) => [
+            'id' => $transaction->id,
+            'order_id' => $transaction->order_id,
+            'type' => $transaction->type,
+            'table_number' => $transaction->table_number,
+            'customer_name' => $transaction->customer_name,
+            'sub_total' => (float) $transaction->sub_total,
+            'discount' => (float) $transaction->discount,
+            'total_price' => (float) $transaction->total_price,
+            'created_at' => $transaction->created_at->format('Y-m-d H:i:s'),
+            'items' => $transaction->details->map(fn ($detail) => [
+                'menu_id' => $detail->menu_id,
+                'quantity' => $detail->quantity,
+                'variants' => $detail->variants->map(fn ($variant) => [
+                    'variant_id' => $variant->variant_id,
+                    'variant_option_id' => $variant->variant_options_id,
+                ])->values(),
+            ])->values(),
+        ]);
+
+        return response()->json([
+            'message' => 'Open bills retrieved successfully',
+            'data' => $data,
+        ]);
+    }
+
+    public function addOpenBillItems(Request $request, string $orderId)
+    {
+        $this->drawers->assertOpen();
+        $transaction = $this->findOpenBill($orderId);
+
+        $validated = $request->validate([
+            'table_number' => 'nullable|integer',
+            'customer_name' => 'nullable|string|max:255',
+            'discount' => 'nullable|numeric|min:0',
+            'total' => 'nullable|numeric|min:0',
+            'sub_total' => 'nullable|numeric|min:0',
+            'items' => 'nullable|array',
+            'items.*.menu_id' => 'required_with:items|exists:menus,id',
+            'items.*.quantity' => 'required_with:items|integer|min:1',
+            'items.*.options' => 'nullable|array',
+            'items.*.options.*.variant_id' => 'required|exists:variants,id',
+            'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+        ]);
+
+        try {
+            $this->transactions->addItems($transaction, $validated);
+
+            return response()->json(['message' => 'Open bill updated successfully']);
+        } catch (ValidationException $th) {
+            throw $th;
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => 'Failed to update open bill',
+                'error' => $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    public function settleOpenBill(Request $request, string $orderId)
+    {
+        $this->drawers->assertOpen();
+        $transaction = $this->findOpenBill($orderId);
+
+        if ($request->filled('payment_method')) {
+            $request->merge(['payment_method' => strtoupper((string) $request->input('payment_method'))]);
+        }
+
+        $validated = $request->validate([
+            'payment_method' => 'required|in:CASH,TRANSFER,QRIS',
+            'cash' => 'nullable|numeric|min:0',
+            'change' => 'nullable|numeric|min:0',
+            'discount' => 'nullable|numeric|min:0',
+            'total' => 'nullable|numeric|min:0',
+            'sub_total' => 'nullable|numeric|min:0',
+            'payment_proof' => 'nullable|string|max:2048',
+        ]);
+
+        try {
+            $this->transactions->settle($transaction, $validated);
+
+            return response()->json(['message' => 'Open bill settled successfully']);
+        } catch (ValidationException $th) {
+            throw $th;
+        } catch (\Throwable $th) {
+            return response()->json([
+                'message' => 'Failed to settle open bill',
+                'error' => $th->getMessage(),
+            ], 500);
+        }
+    }
+
+    private function findOpenBill(string $orderId): Transaction
+    {
+        $transaction = Transaction::where('order_id', $orderId)->first();
+
+        if (!$transaction) {
+            abort(404, 'Open bill not found');
+        }
+
+        if ($transaction->payment_status !== 'UNPAID') {
+            abort(422, 'Bill is not open');
+        }
+
+        return $transaction;
+    }
+
     public function getTodayTransactions()
     {
-        // Rentang waktu dalam WIB
-        $start = now('Asia/Jakarta')->startOfDay();
-        $end = now('Asia/Jakarta')->endOfDay();
+        [$start, $end] = BusinessDay::windowFor(BusinessDay::dateFor(now()));
 
-        $transactions = Transaction::whereBetween('created_at', [$start, $end])
+        $transactions = Transaction::excludeCanceled()
+            ->paidBetween($start, $end)
             ->with(['user', 'details'])
             ->get();
 
-        $cashDrawer = CashDrawer::whereBetween('created_at', [$start, $end])->first();
+        $activeDrawer = $this->drawers->active();
 
         return response()->json([
             'message' => 'Today transactions retrieved successfully',
 
             'data' => $transactions,
-            'cash_drawer' => $cashDrawer ? $cashDrawer->opening_balance : 0
+            'cash_drawer' => $activeDrawer ? (float) $activeDrawer->opening_balance : 0
         ]);
     }
 
@@ -209,7 +257,6 @@ class TransactionController extends Controller
             'details.variants.variantOption.variant'
         ])->where('id', $id)->first();
 
-
         if (!$transaction) {
             return response()->json([
                 'message' => 'Transaction not found'
@@ -218,19 +265,23 @@ class TransactionController extends Controller
 
         $order = [];
         foreach ($transaction->details as $detail) {
+            $basePrice = (float) ($detail->price ?? $detail->menu->price);
+            $variantPrice = (float) $detail->variants->sum(function ($variant) {
+                return (float) ($variant->price ?? $variant->variantOption->price ?? 0);
+            });
             $order[] = [
                 'menu' => $detail->menu->name,
                 'category' => $detail->menu->category->id,
                 'quantity' => $detail->quantity,
-                'base_price' => $detail->menu->price,
-                'variant_price' => $detail->variants->sum('variantOption.price'),
-                'total_price' => $detail->menu->price * $detail->quantity + $detail->variants->sum('variantOption.price'),
+                'base_price' => $basePrice,
+                'variant_price' => $variantPrice,
+                'total_price' => ($basePrice + $variantPrice) * $detail->quantity,
 
                 'variants' => $detail->variants->map(function ($variant) {
                     return [
                         'variant_name' => $variant->variantOption->variant->name,
                         'name' => $variant->variantOption->name,
-                        'price' => $variant->variantOption->price
+                        'price' => (float) ($variant->price ?? $variant->variantOption->price)
                     ];
                 }),
             ];
@@ -239,6 +290,7 @@ class TransactionController extends Controller
             'order_number' => $transaction->order_id,
             'order_date' => $transaction->created_at->format('Y-m-d H:i:s'),
             'type' => $transaction->type,
+            'is_redeem' => (bool) $transaction->is_redeem,
             'customer_name' => $transaction->customer_name,
             'table_number' => $transaction->table_number,
             'sub_total' => $transaction->sub_total,

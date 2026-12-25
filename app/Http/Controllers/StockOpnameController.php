@@ -3,14 +3,17 @@
 namespace App\Http\Controllers;
 
 use App\Models\BahanBaku;
-use App\Models\Recipe;
 use App\Models\Transaction;
+use App\Services\RecipeResolver;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Inertia\Inertia;
 
 class StockOpnameController extends Controller
 {
+    public function __construct(private RecipeResolver $recipes) {}
+
     /**
      * Display a listing of the resource.
      */
@@ -21,19 +24,19 @@ class StockOpnameController extends Controller
             // ==========================
             // 1. HANDLE TANGGAL
             // ==========================
+            $endDefault = BusinessDay::dateFor(now());
             $startDate = $start
                 ? Carbon::parse($start)->startOfDay()
-                : now()->startOfMonth();
+                : Carbon::parse($endDefault)->startOfMonth();
 
             $endDate = $end
-                ? Carbon::parse($end)->endOfDay()
-                : now()->endOfDay();
+                ? Carbon::parse($end)->startOfDay()
+                : Carbon::parse($endDefault);
 
-            $foodCategory  = [2, 3, 4, 5, 6, 7, 8, 9, 18];
-            $drinkCategory = [1, 10, 11, 12, 14, 16, 17];
-
-            $foodSet  = array_flip($foodCategory);
-            $drinkSet = array_flip($drinkCategory);
+            [$rangeStart, $rangeEnd] = BusinessDay::rangeFor(
+                $startDate->toDateString(),
+                $endDate->toDateString()
+            );
 
             $transFood      = [];
             $transDrink     = [];
@@ -46,19 +49,18 @@ class StockOpnameController extends Controller
             // ==========================
             // 2. PROSES TRANSAKSI PAKAI CHUNK (HEMAT RAM)
             // ==========================
-            Transaction::with([
+            Transaction::excludeCanceled()->with([
                 'details.menu.category',
+                'details.ingredients',
                 'details.menu.recipes.bahanBakus.bahanBaku',
                 'details.variants.variantOption.variant',
             ])
-                ->whereBetween('created_at', [$startDate, $endDate])
+                ->paidBetween($rangeStart, $rangeEnd)
                 ->orderBy('id') // wajib untuk chunkById
                 ->chunkById(300, function ($transactions) use (
                     &$transFood,
                     &$transDrink,
-                    &$transUnknown,
-                    $foodSet,
-                    $drinkSet
+                    &$transUnknown
                 ) {
                     foreach ($transactions as $transaction) {
                         foreach ($transaction->details as $detail) {
@@ -69,14 +71,15 @@ class StockOpnameController extends Controller
                             }
 
                             $categoryId = $menu->category->id ?? null;
+                            $categoryType = $menu->category->type ?? null;
 
                             // Hitung sekali
                             $quantity  = (int) $detail->quantity;
-                            $basePrice = (float) ($menu->price ?? 0);
+                            $basePrice = (float) ($detail->price ?? $menu->price ?? 0);
 
                             // Total harga varian per item
                             $variantPricePerItem = $detail->variants->sum(function ($variant) {
-                                return (float) ($variant->variantOption->price ?? 0);
+                                return (float) ($variant->price ?? $variant->variantOption?->price ?? 0);
                             });
 
                             // Susun info variant
@@ -84,7 +87,7 @@ class StockOpnameController extends Controller
                                 return [
                                     'variant_name' => $variant->variantOption->variant->name ?? null,
                                     'name'         => $variant->variantOption->name ?? null,
-                                    'price'        => (float) ($variant->variantOption->price ?? 0),
+                                    'price'        => (float) ($variant->price ?? $variant->variantOption?->price ?? 0),
                                 ];
                             });
 
@@ -102,39 +105,62 @@ class StockOpnameController extends Controller
                                 : $baseKey;
 
                             // ==========================
-                            // PILIH RECIPE TANPA QUERY DB
+                            // PILIH RECIPE BERDASARKAN VARIAN TRANSAKSI
                             // ==========================
-                            $recipe = $menu->recipes->first(); // default recipe
-
                             $lowerDrinkKey = strtolower($drinkKey);
 
                             if (str_contains($lowerDrinkKey, 'large')) {
                                 $drinkKey = $baseKey . ' - L';
-
-                                // cari resep yang punya variant_options_id (sudah di-eager load)
-                                $recipe = $menu->recipes
-                                    ->firstWhere('variant_options_id', '!=', null);
                             } elseif (str_contains($lowerDrinkKey, 'reguler')) {
                                 $drinkKey = $baseKey . ' - R';
-
-                                // resep reguler: resep pertama
-                                $recipe = $menu->recipes->first();
                             }
 
                             // ==========================
                             // HITUNG PEMAKAIAN BAHAN BAKU
+                            // Snapshot transaksi dipakai dulu; transaksi lama fallback resep master.
                             // ==========================
+                            $recipe = null;
                             $usedIngredients = collect();
-                            if ($recipe && $recipe->bahanBakus) {
-                                $usedIngredients = $recipe->bahanBakus->map(function ($bahanResep) use ($quantity) {
-                                    return [
-                                        'bahan_baku_id' => $bahanResep->bahan_baku_id,
-                                        'name'          => $bahanResep->bahanBaku->name ?? null,
-                                        'unit'          => $bahanResep->satuan,
-                                        'quantity'      => (float) $bahanResep->jumlah * $quantity,
-                                        'cost'          => (float) $bahanResep->bahanBaku->harga / $bahanResep->bahanBaku->per_unit * ((float) $bahanResep->jumlah * $quantity),
-                                    ];
-                                });
+
+                            if ($detail->ingredients->isNotEmpty()) {
+                                $usedIngredients = $detail->ingredients
+                                    ->filter(fn ($ing) => (float) $ing->quantity > 0)
+                                    ->map(fn ($ing) => [
+                                        'bahan_baku_id' => $ing->bahan_baku_id,
+                                        'name'          => $ing->name,
+                                        'unit'          => $ing->unit,
+                                        'quantity'      => (float) $ing->quantity,
+                                        'cost'          => (float) $ing->total_cost,
+                                    ])
+                                    ->values();
+                            } else {
+                                $recipe = $this->recipes->resolve(
+                                    $menu,
+                                    $detail->variants->pluck('variant_options_id')->all()
+                                );
+
+                                if ($recipe && $recipe->bahanBakus) {
+                                    $usedIngredients = $recipe->bahanBakus
+                                        ->filter(function ($bahanResep) use ($transaction) {
+                                            $bb = $bahanResep->bahanBaku;
+                                            return $bb && !($transaction->is_redeem && $bb->is_redeem_excluded);
+                                        })
+                                        ->map(function ($bahanResep) use ($quantity) {
+                                            $bb = $bahanResep->bahanBaku;
+                                            $qty = (float) $bahanResep->jumlah * $quantity;
+                                            $perUnit = (float) $bb->per_unit;
+                                            if ($perUnit <= 0) $perUnit = 1;
+
+                                            return [
+                                                'bahan_baku_id' => $bahanResep->bahan_baku_id,
+                                                'name'          => $bb->name,
+                                                'unit'          => $bahanResep->satuan,
+                                                'quantity'      => $qty,
+                                                'cost'          => ((float) $bb->harga / $perUnit) * $qty,
+                                            ];
+                                        })
+                                        ->values();
+                                }
                             }
 
                             // ==========================
@@ -156,8 +182,8 @@ class StockOpnameController extends Controller
                             // MASUKKAN KE BUCKET
                             // ==========================
 
-                            if (isset($foodSet[$categoryId])) {
-                                // FOOD: gabung per nama menu
+                            if ($categoryType === 'kitchen') {
+                                // FOOD/KITCHEN: gabung per nama menu
                                 $key = $baseKey;
 
                                 if (!isset($transFood[$key])) {
@@ -182,8 +208,8 @@ class StockOpnameController extends Controller
                                         })
                                         ->values();
                                 }
-                            } elseif (isset($drinkSet[$categoryId])) {
-                                // DRINK: gabung per menu + varian
+                            } elseif ($categoryType === 'bar') {
+                                // DRINK/BAR: gabung per menu + varian
                                 $key        = $drinkKey;
                                 $row['menu'] = $key;
 
@@ -220,8 +246,7 @@ class StockOpnameController extends Controller
             // ==========================
             // SUM BAHAN BAKU KESELURUHAN (FOOD + DRINK)
             // ==========================
-            $allItems = array_merge(array_values($transFood), array_values($transDrink));
-
+            $allItems = array_merge(array_values($transFood), array_values($transDrink), $transUnknown);
 
             foreach ($allItems as $item) {
                 foreach ($item['used_ingredients'] as $ingredient) {

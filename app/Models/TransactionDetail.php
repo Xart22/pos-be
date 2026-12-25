@@ -24,4 +24,9 @@ class TransactionDetail extends Model
     {
         return $this->hasMany(TransactionDetailVariant::class);
     }
+
+    public function ingredients()
+    {
+        return $this->hasMany(TransactionDetailIngredient::class);
+    }
 }

@@ -11,13 +11,15 @@ use Inertia\Inertia;
 
 class UsersController extends Controller
 {
+    private const ROLES = ['admin', 'kasir', 'owner', 'waiters', 'helper', 'barista'];
+
     public function index()
     {
         $this->ensureAdmin();
 
         $users = User::query()
             ->orderBy('name')
-            ->get(['id', 'name', 'nip', 'role', 'base_gaji', 'created_at', 'updated_at']);
+            ->get(['id', 'name', 'nip', 'phone', 'role', 'base_gaji', 'created_at', 'updated_at']);
 
         return Inertia::render('users/page', [
             'users' => $users,
@@ -31,7 +33,8 @@ class UsersController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'nip' => ['required', 'numeric', 'digits_between:1,20', 'unique:users,nip'],
-            'role' => ['required', Rule::in(['admin', 'kasir', 'waiters', 'helper', 'barista'])],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'role' => ['required', Rule::in(self::ROLES)],
             'base_gaji' => ['required', 'numeric', 'min:0'],
             'password' => ['required', 'confirmed', Rules\Password::defaults()],
         ]);
@@ -39,6 +42,7 @@ class UsersController extends Controller
         User::create([
             'name' => $validated['name'],
             'nip' => $validated['nip'],
+            'phone' => $validated['phone'] ?? null,
             'role' => $validated['role'],
             'base_gaji' => $validated['base_gaji'],
             'password' => $validated['password'],
@@ -56,7 +60,8 @@ class UsersController extends Controller
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'nip' => ['required', 'numeric', 'digits_between:1,20', Rule::unique('users', 'nip')->ignore($user->id)],
-            'role' => ['required', Rule::in(['admin', 'kasir', 'owner'])],
+            'phone' => ['nullable', 'string', 'max:30'],
+            'role' => ['required', Rule::in(self::ROLES)],
             'base_gaji' => ['required', 'numeric', 'min:0'],
             'password' => ['nullable', 'confirmed', Rules\Password::defaults()],
         ]);
@@ -64,6 +69,7 @@ class UsersController extends Controller
         $payload = [
             'name' => $validated['name'],
             'nip' => $validated['nip'],
+            'phone' => $validated['phone'] ?? null,
             'role' => $validated['role'],
             'base_gaji' => $validated['base_gaji'],
         ];

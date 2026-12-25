@@ -1,11 +1,13 @@
 import { ItemMenu } from '@/components/card-product';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import AppLayout from '@/layouts/app-layout';
-import { BreadcrumbItem, Category, Menu } from '@/types';
+import formatRupiah from '@/helper/formatRupiah';
+import { BreadcrumbItem, Category, Menu, Variant } from '@/types';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Head, router } from '@inertiajs/react';
 import { useState } from 'react';
@@ -28,6 +30,7 @@ type FormValues = z.infer<typeof formSchema>;
 type MenuProps = {
     menus: Menu[];
     categories: Category[];
+    variants: Variant[];
 };
 
 const defaultValues: FormValues = {
@@ -60,10 +63,11 @@ const resolveImageUrl = (image?: string) => {
     return image.startsWith('/') ? image : `/${image}`;
 };
 
-const menu = ({ menus, categories }: MenuProps) => {
+const menu = ({ menus, categories, variants }: MenuProps) => {
     const [editMode, setEditMode] = useState(false);
     const [editingId, setEditingId] = useState<number | null>(null);
     const [selectedFile, setSelectedFile] = useState<File | null>(null);
+    const [selectedVariants, setSelectedVariants] = useState<number[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
 
     const form = useForm<FormValues>({
@@ -80,6 +84,7 @@ const menu = ({ menus, categories }: MenuProps) => {
         setEditMode(false);
         setEditingId(null);
         setSelectedFile(null);
+        setSelectedVariants([]);
     };
 
     const filteredMenus = menus.filter((m) => {
@@ -97,6 +102,11 @@ const menu = ({ menus, categories }: MenuProps) => {
         setEditMode(true);
         setEditingId(Number(selectedMenu.id));
         setSelectedFile(null);
+        setSelectedVariants(
+            ((selectedMenu as any).variants ?? [])
+                .map((option: any) => Number(option.variant?.id ?? option.variant_id ?? option.id))
+                .filter(Boolean),
+        );
 
         reset({
             category_id: String((selectedMenu as any).category_id ?? selectedMenu.category?.id ?? ''),
@@ -122,6 +132,10 @@ const menu = ({ menus, categories }: MenuProps) => {
         formData.append('is_active', data.is_active === '1' ? '1' : '0');
         formData.append('is_online', data.is_online === '1' ? '1' : '0');
         formData.append('image', data.image ?? '');
+        formData.append(
+            'variants',
+            JSON.stringify(selectedVariants.map((variantId, index) => ({ variant_id: variantId, position: index }))),
+        );
 
         if (selectedFile) {
             formData.append('image_file', selectedFile);
@@ -197,11 +211,10 @@ const menu = ({ menus, categories }: MenuProps) => {
                                     <FormItem>
                                         <FormLabel>Harga</FormLabel>
                                         <FormControl>
-                                            <Input
-                                                type="number"
-                                                {...field}
-                                                value={field.value ?? ''}
-                                                onChange={(e) => field.onChange(e.target.value === '' ? '' : e.target.value)}
+                                            <CurrencyInput
+                                                value={field.value}
+                                                onValueChange={(value) => field.onChange(value)}
+                                                onBlur={field.onBlur}
                                                 placeholder="Contoh: 25000"
                                             />
                                         </FormControl>
@@ -287,6 +300,47 @@ const menu = ({ menus, categories }: MenuProps) => {
                                     </FormItem>
                                 )}
                             />
+
+                            <div className="space-y-2 md:col-span-2">
+                                <label className="text-sm leading-none font-medium">Variant (opsional)</label>
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+                                    {variants.length === 0 && <p className="text-sm text-muted-foreground">Belum ada variant.</p>}
+                                    {variants.map((variant) => {
+                                        const checked = selectedVariants.includes(variant.id);
+                                        return (
+                                            <label key={variant.id} className="flex items-start gap-2 rounded border p-2 text-sm">
+                                                <input
+                                                    type="checkbox"
+                                                    className="mt-1"
+                                                    checked={checked}
+                                                    onChange={(e) => {
+                                                        if (e.target.checked) {
+                                                            setSelectedVariants([...selectedVariants, variant.id]);
+                                                        } else {
+                                                            setSelectedVariants(selectedVariants.filter((id) => id !== variant.id));
+                                                        }
+                                                    }}
+                                                />
+                                                <span className="flex min-w-0 flex-col">
+                                                    <span className="font-medium">
+                                                        {variant.name}{' '}
+                                                        <span className="text-xs font-normal text-muted-foreground">#{variant.id}</span>
+                                                    </span>
+                                                    <span className="text-xs text-muted-foreground">
+                                                        {(variant.options ?? [])
+                                                            .map((option) =>
+                                                                option.price > 0
+                                                                    ? `${option.name} (+${formatRupiah(Number(option.price))})`
+                                                                    : option.name,
+                                                            )
+                                                            .join(' • ') || 'Tanpa opsi'}
+                                                    </span>
+                                                </span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            </div>
 
                             <div className="space-y-2 md:col-span-2">
                                 <label className="text-sm leading-none font-medium peer-disabled:cursor-not-allowed peer-disabled:opacity-70">

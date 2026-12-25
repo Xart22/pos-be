@@ -2,6 +2,7 @@ import { DataTable } from '@/components/data-table';
 import { DataTableColumnHeader } from '@/components/data-table-column-header';
 import InputError from '@/components/input-error';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -16,6 +17,7 @@ type UserRow = {
     id: number;
     name: string;
     nip: string | number;
+    phone?: string | null;
     role: 'admin' | 'kasir' | 'owner' | 'waiters' | 'helper' | 'barista';
     base_gaji: number;
     created_at?: string;
@@ -29,6 +31,7 @@ type UsersPageProps = {
 type UserForm = {
     name: string;
     nip: string;
+    phone: string;
     role: 'admin' | 'kasir' | 'owner' | 'waiters' | 'helper' | 'barista';
     base_gaji: string;
     password: string;
@@ -45,6 +48,7 @@ const breadcrumbs: BreadcrumbItem[] = [
 const defaultForm: UserForm = {
     name: '',
     nip: '',
+    phone: '',
     role: 'kasir',
     base_gaji: '0',
     password: '',
@@ -70,6 +74,7 @@ export default function UsersPage({ users }: UsersPageProps) {
         setData({
             name: String(user.name ?? ''),
             nip: String(user.nip ?? ''),
+            phone: String(user.phone ?? ''),
             role: user.role,
             base_gaji: String(user.base_gaji ?? 0),
             password: '',
@@ -107,6 +112,12 @@ export default function UsersPage({ users }: UsersPageProps) {
                 accessorKey: 'nip',
                 id: 'nip',
                 header: ({ column }) => <DataTableColumnHeader column={column} title="NIP" />,
+            },
+            {
+                accessorKey: 'phone',
+                id: 'phone',
+                header: ({ column }) => <DataTableColumnHeader column={column} title="No. WhatsApp" />,
+                cell: ({ getValue }) => <span>{(getValue() as string) || '-'}</span>,
             },
             {
                 accessorKey: 'role',
@@ -188,6 +199,20 @@ export default function UsersPage({ users }: UsersPageProps) {
                         </div>
 
                         <div className="space-y-2">
+                            <Label htmlFor="phone">Nomor WhatsApp (Opsional)</Label>
+                            <Input
+                                id="phone"
+                                type="tel"
+                                value={data.phone}
+                                onChange={(e) => setData('phone', e.target.value)}
+                                placeholder="Contoh: 081234567890"
+                                disabled={processing}
+                            />
+                            <InputError message={errors.phone} />
+                            <p className="text-xs text-muted-foreground">Dipakai untuk kirim rekap gaji dari halaman Report.</p>
+                        </div>
+
+                        <div className="space-y-2">
                             <Label>Role</Label>
                             <Select value={data.role} onValueChange={(value) => setData('role', value as UserForm['role'])}>
                                 <SelectTrigger className="w-full">
@@ -196,6 +221,7 @@ export default function UsersPage({ users }: UsersPageProps) {
                                 <SelectContent>
                                     <SelectItem value="admin">Admin</SelectItem>
                                     <SelectItem value="kasir">Kasir</SelectItem>
+                                    <SelectItem value="owner">Owner</SelectItem>
                                     <SelectItem value="waiters">Waiters</SelectItem>
                                     <SelectItem value="helper">Helper</SelectItem>
                                     <SelectItem value="barista">Barista</SelectItem>
@@ -206,12 +232,10 @@ export default function UsersPage({ users }: UsersPageProps) {
 
                         <div className="space-y-2">
                             <Label htmlFor="base_gaji">Gaji Pokok</Label>
-                            <Input
+                            <CurrencyInput
                                 id="base_gaji"
-                                type="number"
-                                min="0"
                                 value={data.base_gaji}
-                                onChange={(e) => setData('base_gaji', e.target.value)}
+                                onValueChange={(value) => setData('base_gaji', String(value))}
                                 placeholder="Contoh: 2500000"
                                 disabled={processing}
                             />
@@ -261,7 +285,7 @@ export default function UsersPage({ users }: UsersPageProps) {
                 </form>
 
                 <div className="mt-4 rounded-xl border border-border p-4">
-                    <DataTable columns={columns} data={users} enableSearching={true} filterColumn={['name', 'nip', 'role']} />
+                    <DataTable columns={columns} data={users} enableSearching={true} filterColumn={['name', 'nip', 'phone', 'role']} />
                 </div>
             </div>
         </AppLayout>

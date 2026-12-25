@@ -1,5 +1,6 @@
 import { DataTable } from '@/components/data-table';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Card } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
@@ -17,6 +18,7 @@ type DashboardProps = {
     totalEarnings: number;
     paid: number;
     type: string;
+    bankAccounts?: { id: number; name: string; type: string }[];
 };
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -26,7 +28,7 @@ const breadcrumbs: BreadcrumbItem[] = [
     },
 ];
 
-export default function Dashboard({ absensis, totalEarnings, paid, type }: DashboardProps) {
+export default function Dashboard({ absensis, totalEarnings, paid, type, bankAccounts = [] }: DashboardProps) {
     // check the time today
     const today = new Date();
     const currentHour = today.getHours();
@@ -47,6 +49,8 @@ export default function Dashboard({ absensis, totalEarnings, paid, type }: Dashb
     const [error, setError] = useState('');
 
     const [amount, setAmount] = useState<string>('');
+    const [cashbonSource, setCashbonSource] = useState<'Cash' | 'Transfer'>('Cash');
+    const [cashbonBankAccountId, setCashbonBankAccountId] = useState<string>('');
 
     const [dialogRequestCashbonOpen, setDialogRequestCashbonOpen] = useState(false);
     const [dialogOpen, setDialogOpen] = useState(false);
@@ -54,13 +58,24 @@ export default function Dashboard({ absensis, totalEarnings, paid, type }: Dashb
     const handleSumitRequestCashbon = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
 
+        if (cashbonSource === 'Transfer' && !cashbonBankAccountId) {
+            window.alert('Pilih rekening bank tujuan transfer.');
+            return;
+        }
+
         const formData = new FormData();
         formData.append('amount', amount);
+        formData.append('source', cashbonSource);
+        if (cashbonSource === 'Transfer') {
+            formData.append('bank_account_id', cashbonBankAccountId);
+        }
 
         router.post('/cashbon/request', formData, {
             onSuccess: () => {
                 //close the dialog
                 setAmount('');
+                setCashbonSource('Cash');
+                setCashbonBankAccountId('');
                 setDialogRequestCashbonOpen(false);
             },
             onError: (error) => {
@@ -199,11 +214,11 @@ export default function Dashboard({ absensis, totalEarnings, paid, type }: Dashb
                         <Card className="flex h-full flex-col items-center justify-center p-6 text-center">
                             <div className="flex h-full flex-row items-center justify-between gap-6">
                                 <div>
-                                    <h2 className="text-sm font-semibold text-muted-foreground">Total Unpaid</h2>
+                                    <h2 className="text-sm font-semibold text-muted-foreground">Estimasi Gaji Bersih</h2>
                                     <p className="text-base font-bold text-red-600">{convertToRupiah((totalEarnings - paid).toString(), 'Rp ')}</p>
                                 </div>
                                 <div>
-                                    <h2 className="text-sm font-semibold text-muted-foreground">Total Paid Off</h2>
+                                    <h2 className="text-sm font-semibold text-muted-foreground">Kasbon Disetujui</h2>
                                     <p className="text-base font-bold text-green-600">{convertToRupiah(paid.toString(), 'Rp ')}</p>
                                 </div>
                                 <div>
@@ -214,25 +229,66 @@ export default function Dashboard({ absensis, totalEarnings, paid, type }: Dashb
                             <Dialog open={dialogRequestCashbonOpen} onOpenChange={setDialogRequestCashbonOpen}>
                                 <DialogTrigger asChild>
                                     <Button size="lg" className="w-full max-w-xs">
-                                        Request Cashout
+                                        Ajukan Kasbon
                                     </Button>
                                 </DialogTrigger>
                                 <DialogContent className="mt-3 sm:max-w-[425px]">
                                     <DialogHeader>
-                                        <DialogTitle>Request Cashout</DialogTitle>
+                                        <DialogTitle>Ajukan Kasbon</DialogTitle>
                                     </DialogHeader>
                                     <form onSubmit={handleSumitRequestCashbon} className="space-y-4">
                                         <Label htmlFor="amount">Amount</Label>
-                                        <Input
-                                            type="number"
+                                        <CurrencyInput
                                             name="amount"
                                             id="amount"
-                                            placeholder="Enter amount"
+                                            placeholder="Contoh: 50000"
                                             className="mt-1 w-full"
                                             required
                                             value={amount}
-                                            onChange={(e) => setAmount(e.target.value)}
+                                            onValueChange={(value) => setAmount(String(value))}
                                         />
+
+                                        <div className="space-y-2">
+                                            <Label>Diterima Sebagai</Label>
+                                            <Select
+                                                value={cashbonSource}
+                                                onValueChange={(value) => setCashbonSource(value as 'Cash' | 'Transfer')}
+                                            >
+                                                <SelectTrigger className="w-full">
+                                                    <SelectValue placeholder="Pilih cara penerimaan" />
+                                                </SelectTrigger>
+                                                <SelectContent>
+                                                    <SelectItem value="Cash">Cash / Tunai</SelectItem>
+                                                    <SelectItem value="Transfer">Transfer</SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                            <p className="text-xs text-muted-foreground">
+                                                Pilih Cash kalau uang diambil tunai dari drawer, Transfer kalau dikirim ke rekening.
+                                            </p>
+                                        </div>
+
+                                        {cashbonSource === 'Transfer' && (
+                                            <div className="space-y-2">
+                                                <Label>Rekening Tujuan Transfer</Label>
+                                                <Select value={cashbonBankAccountId} onValueChange={setCashbonBankAccountId}>
+                                                    <SelectTrigger className="w-full">
+                                                        <SelectValue placeholder="Pilih rekening" />
+                                                    </SelectTrigger>
+                                                    <SelectContent>
+                                                        {bankAccounts.map((account) => (
+                                                            <SelectItem key={account.id} value={String(account.id)}>
+                                                                {account.name} ({account.type})
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
+                                                {bankAccounts.length === 0 && (
+                                                    <p className="text-xs text-red-500">
+                                                        Belum ada rekening aktif. Hubungi admin.
+                                                    </p>
+                                                )}
+                                            </div>
+                                        )}
 
                                         <DialogFooter>
                                             <Button type="submit" className="w-full bg-green-600 hover:bg-green-700">

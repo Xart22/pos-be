@@ -1,6 +1,7 @@
 // pages/BahanBakuPage.tsx
 import { DataTable } from '@/components/data-table';
 import { Button } from '@/components/ui/button';
+import { CurrencyInput } from '@/components/ui/currency-input';
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -121,7 +122,7 @@ export default function BahanBakuPage({ bahanBakus }: BahanBakuProps) {
                                 size="sm"
                                 onClick={() => {
                                     if (confirm(`Hapus bahan baku ${bb.name}?`)) {
-                                        router.delete(`/master-data/bahan-baku/${bb.id}`, { preserveScroll: true });
+                                        router.delete(`/master-data/bahan-baku/${bb.kode}`, { preserveScroll: true });
                                     }
                                 }}
                             >
@@ -182,16 +183,10 @@ export default function BahanBakuPage({ bahanBakus }: BahanBakuProps) {
                                     <FormItem>
                                         <FormLabel>Harga</FormLabel>
                                         <FormControl>
-                                            <Input
-                                                type="number"
-                                                inputMode="decimal"
-                                                step="any"
-                                                {...field}
-                                                value={field.value ?? ''}
-                                                onChange={(e) => {
-                                                    const val = e.target.value;
-                                                    field.onChange(val === '' ? '' : val);
-                                                }}
+                                            <CurrencyInput
+                                                value={field.value}
+                                                onValueChange={(value) => field.onChange(value)}
+                                                onBlur={field.onBlur}
                                                 placeholder="Contoh: 50000"
                                             />
                                         </FormControl>

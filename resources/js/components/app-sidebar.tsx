@@ -2,7 +2,7 @@ import { NavMain } from '@/components/nav-main';
 import { NavUser } from '@/components/nav-user';
 import { Sidebar, SidebarContent, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 import { Link } from '@inertiajs/react';
-import { BookOpenText, CircleDollarSign, Database, LayoutGrid, User, Utensils } from 'lucide-react';
+import { BookOpenText, CircleDollarSign, ClipboardCheck, Database, FileText, History, LayoutGrid, Lock, MessageCircle, Trash2, User, Utensils, Wallet } from 'lucide-react';
 import AppLogo from './app-logo';
 
 const mainNavItems = [
@@ -22,6 +22,12 @@ const mainNavItems = [
         title: 'Users',
         url: '/users',
         icon: User,
+        isAdmin: true,
+    },
+    {
+        title: 'Kasbon',
+        url: '/cashbon',
+        icon: Wallet,
         isAdmin: true,
     },
     {
@@ -62,11 +68,6 @@ const mainNavItems = [
         isAdmin: true,
         items: [
             {
-                title: 'Cash In',
-                url: '/cash-flow/cash-in',
-                isAdmin: true,
-            },
-            {
                 title: 'Cash Out',
                 url: '/cash-flow/cash-out',
                 isAdmin: true,
@@ -76,12 +77,63 @@ const mainNavItems = [
                 url: '/cash-flow/operational',
                 isAdmin: true,
             },
+            {
+                title: 'Rekening & Bank',
+                url: '/cash-flow/bank-accounts',
+                isAdmin: true,
+            },
+            {
+                title: 'Settlement',
+                url: '/cash-flow/settlements',
+                isAdmin: true,
+            },
+            {
+                title: 'Import Mutasi',
+                url: '/cash-flow/bank-imports',
+                isAdmin: true,
+            },
         ],
     },
     {
         title: 'Stock Opname',
         url: '/stock-opname',
         icon: Database,
+        isAdmin: true,
+    },
+    {
+        title: 'Stock Adjustment',
+        url: '/stock-adjustments',
+        icon: ClipboardCheck,
+        isAdmin: true,
+    },
+    {
+        title: 'Stock Movement',
+        url: '/stock-movements',
+        icon: History,
+        isAdmin: true,
+    },
+    {
+        title: 'Waste',
+        url: '/waste',
+        icon: Trash2,
+        isAdmin: true,
+    },
+    {
+        title: 'Tutup Periode',
+        url: '/period-closings',
+        icon: Lock,
+        isAdmin: true,
+    },
+    {
+        title: 'WhatsApp',
+        url: '/settings/whatsapp',
+        icon: MessageCircle,
+        isAdmin: true,
+    },
+    {
+        title: 'Activity Log',
+        url: '/activity-logs',
+        icon: FileText,
         isAdmin: true,
     },
     {

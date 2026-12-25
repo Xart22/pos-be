@@ -30,6 +30,7 @@ type DashboardProps = {
     cashOutToday: string;
     totalCashOut: string;
     totalGajiAll: string;
+    totalOperational: string;
     load: boolean;
     cashbon: string;
     cashOut: string;
@@ -61,6 +62,7 @@ export default function Dashboard({
     cashOutToday,
     totalCashOut,
     totalGajiAll,
+    totalOperational,
     load,
     cashbon,
     cashOut,
@@ -95,11 +97,12 @@ export default function Dashboard({
                     </div>
                     <div className="rounded-xl border border-border dark:border-gray-700">
                         <Card className="flex h-full flex-col items-center justify-center p-6 text-center">
-                            <h2 className="text-base font-semibold text-muted-foreground">Saldo Operational</h2>
+                            <h2 className="text-base font-semibold text-muted-foreground">Gaji Bersih &amp; Operasional</h2>
                             <p className="text-1xl font-bold text-primary md:text-2xl">{formatRupiah(parseFloat(totalGajiAll))}</p>
-                            <p className="text-primary">
-                                {formatRupiah(parseFloat(totalGajiAll))} - {formatRupiah(parseFloat(cashbon))} - {formatRupiah(parseFloat(cashOut))} ={' '}
-                                {formatRupiah(parseFloat(totalGajiAll) - parseFloat(cashbon) - parseFloat(cashOut))}
+                            <p className="text-sm text-muted-foreground">Gaji bersih setelah kasbon</p>
+                            <p className="text-sm text-primary">Operasional: {formatRupiah(parseFloat(totalOperational))}</p>
+                            <p className="text-xs text-muted-foreground">
+                                Kasbon disetujui: {formatRupiah(parseFloat(cashbon))} | CashOut Operasional: {formatRupiah(parseFloat(cashOut))}
                             </p>
                         </Card>
                     </div>

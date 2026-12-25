@@ -2,43 +2,148 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Cashbon;
 use App\Models\CashOut;
 use App\Models\Operational;
+use App\Models\PaymentSettlement;
+use App\Models\PeriodClosing;
 use App\Models\Transaction;
+use App\Models\TransactionReturn;
 use App\Models\User;
+use App\Models\Waste;
+use App\Services\RecipeResolver;
+use App\Services\SalaryRecapService;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Illuminate\Support\Carbon;
 
 class ReportController extends Controller
 {
+    public function __construct(
+        private RecipeResolver $recipes,
+        private SalaryRecapService $salaryRecaps,
+    ) {}
+
     /**
      * Display a listing of the resource.
      */
     public function index($start = null, $end = null)
     {
+        $endDefault = BusinessDay::dateFor(now());
+        $startDateString = $start
+            ? Carbon::parse($start)->toDateString()
+            : Carbon::parse($endDefault)->startOfMonth()->toDateString();
+        $endDateString = $end ? Carbon::parse($end)->toDateString() : $endDefault;
 
-        $startDate = $start
-            ? Carbon::parse($start)->startOfDay()
-            : now()->startOfMonth();
+        $snapshot = PeriodClosing::query()
+            ->whereDate('start_date', $startDateString)
+            ->whereDate('end_date', $endDateString)
+            ->whereNotNull('report_snapshot')
+            ->first();
 
-        $endDate = $end
-            ? Carbon::parse($end)->endOfDay()
-            : now()->endOfDay();
+        if ($snapshot) {
+            $data = json_decode((string) $snapshot->report_snapshot, true);
+            if (is_array($data)) {
+                $data['startDate'] = $startDateString;
+                $data['endDate'] = $endDateString;
+                $data['is_snapshot'] = true;
+                $data['snapshot_closed_at'] = $snapshot->created_at?->format('Y-m-d H:i:s');
+                $data['snapshot_note'] = $snapshot->note;
+                $data['canSendSalaryRecap'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
 
+                return Inertia::render('report/page', $data);
+            }
+        }
+
+        $data = $this->buildReportData($startDateString, $endDateString);
+        $data['is_snapshot'] = false;
+        $data['snapshot_closed_at'] = null;
+        $data['snapshot_note'] = null;
+        $data['canSendSalaryRecap'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
+
+        return Inertia::render('report/page', $data);
+    }
+
+    public function buildReportData(string $startDateString, string $endDateString): array
+    {
+        $endDefault = BusinessDay::dateFor(now());
+        $startDate = Carbon::parse($startDateString)->startOfDay();
+        $endDate = Carbon::parse($endDateString)->startOfDay();
+        [$rangeStart, $rangeEnd] = BusinessDay::rangeFor($startDateString, $endDateString);
 
         $startOfPeriod = $startDate;
-        $endOfPeriod = $endDate;
+        $endOfPeriod = $endDate->copy()->endOfDay();
 
 
         $operational = Operational::get();
-        $sumOperational = $operational->sum('price');
+        $monthlyOperational = (float) $operational->sum('harga');
 
-        $cashOut = CashOut::whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->get();
+        $cashOutRows = CashOut::whereBetween('tanggal', [$startDateString, $endDateString])->get();
+        $totalCashOutCash = (float) $cashOutRows->where('source', 'Cash')->sum('amount');
+        $totalCashOutDebit = (float) $cashOutRows->where('source', 'Debit')->sum('amount');
+        $totalCashOutBar = (float) $cashOutRows->where('kategori', 'Bar')->sum('amount');
+        $totalCashOutKitchen = (float) $cashOutRows->where('kategori', 'Kitchen')->sum('amount');
+        $totalCashOutOperational = (float) $cashOutRows->where('kategori', 'Operasional')->sum('amount');
+        $totalCashOutRnd = (float) $cashOutRows->where('kategori', 'RND')->sum('amount');
+
+        $wasteByDate = Waste::whereBetween('tanggal', [$startDateString, $endDateString])
+            ->selectRaw('tanggal as date, SUM(total_cost) as cost_waste')
+            ->groupBy('tanggal')
+            ->get()
+            ->mapWithKeys(fn ($row) => [$row->date => (float) $row->cost_waste]);
+        $totalWaste = (float) $wasteByDate->sum();
+
+        $settlementRows = PaymentSettlement::whereBetween('tanggal', [$startDateString, $endDateString])
+            ->get(['tanggal', 'fee_amount']);
+        $feeByDate = $settlementRows
+            ->groupBy('tanggal')
+            ->map(fn ($rows) => (float) $rows->sum('fee_amount'));
+        $totalFees = (float) $settlementRows->sum('fee_amount');
+
+        // Retur/refund sebagian: mengurangi omset & HPP di periode retur (adjustment period).
+        $returnRows = TransactionReturn::with(['transaction:id,order_id', 'user:id,name', 'bankAccount:id,name'])
+            ->whereBetween('tanggal', [$startDateString, $endDateString])
+            ->orderByDesc('tanggal')
+            ->orderByDesc('id')
+            ->get();
+        $returnByDate = $returnRows->groupBy('tanggal')->map(fn ($rows) => (float) $rows->sum('total_refund'));
+        $returnHppByDate = $returnRows->groupBy('tanggal')->map(fn ($rows) => (float) $rows->sum('hpp_reversed'));
+        $totalReturns = (float) $returnRows->sum('total_refund');
+        $totalReturnHpp = (float) $returnRows->sum('hpp_reversed');
+        $returnList = $returnRows->map(fn (TransactionReturn $ret) => [
+            'tanggal' => $ret->tanggal,
+            'order_id' => $ret->transaction?->order_id ?? '-',
+            'refund_method' => $ret->refund_method,
+            'bank_account' => $ret->bankAccount?->name,
+            'total_refund' => (float) $ret->total_refund,
+            'hpp_reversed' => (float) $ret->hpp_reversed,
+            'reason' => $ret->reason,
+            'user' => $ret->user?->name ?? '-',
+        ])->values();
 
         //merge cashout if same tanggal anda kategori
-        $cashOut = $cashOut
+        // Void/refund yang terjadi di periode ini (per adjustment period).
+        $voids = Transaction::query()
+            ->where('status', 'CANCEL')
+            ->whereBetween('voided_at', [$rangeStart, $rangeEnd])
+            ->orderByDesc('voided_at')
+            ->get(['id', 'order_id', 'paid_at', 'created_at', 'payment_method', 'total_price', 'voided_at', 'voided_by', 'void_reason']);
+
+        $voidUserNames = User::whereIn('id', $voids->pluck('voided_by')->filter()->unique())->pluck('name', 'id');
+        $voidRows = $voids->map(fn ($trx) => [
+            'order_id' => $trx->order_id,
+            'paid_at' => ($trx->paid_at ?? $trx->created_at)?->format('Y-m-d H:i'),
+            'payment_method' => $trx->payment_method,
+            'total_price' => (float) $trx->total_price,
+            'voided_at' => $trx->voided_at?->format('Y-m-d H:i'),
+            'voided_by' => $trx->voided_by ? ($voidUserNames[$trx->voided_by] ?? ('User #' . $trx->voided_by)) : '-',
+            'void_reason' => $trx->void_reason,
+        ])->values();
+
+        $cashOut = $cashOutRows
             ->groupBy(fn($x) => $x->kategori . '|' . $x->tanggal)
             ->map(function ($items, $groupKey) {
                 [$kategori, $tanggal] = explode('|', $groupKey, 2);
@@ -55,67 +160,93 @@ class ReportController extends Controller
             // optional: sorting biar rapi
             ->sortBy(['tanggal', 'kategori'])
             ->values();
-        $users = User::query()
-            ->where('role', '!=', 'admin')
-            ->withCount(['absensi as hadir_count' => function ($q) use ($startOfPeriod, $endOfPeriod) {
-                $q->whereBetween('tanggal', [$startOfPeriod, $endOfPeriod]);
-            }])->withCount(['absensi as shift' => function ($q) use ($startOfPeriod, $endOfPeriod) {
-                $q->whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->where('shift', 'Full Time');
-            }])
-            ->with(['cashbon' => function ($q) use ($startOfPeriod, $endOfPeriod) {
-                $q->whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->where('status', 'Disetujui');
-            }])
-            ->get();
 
-        $data_karyawan = [];
+        $sumOperational = $this->proratedOperationalCost($startOfPeriod, $endOfPeriod, $monthlyOperational);
 
-        foreach ($users as $u) {
-            $gajiHadir = (int)$u->hadir_count * ((float)$u->base_gaji / 26);
-            $totalCashbon = (float)$u->cashbon->sum('jumlah');
-            $gajiFulltime = (int)$u->shift * ((float)$u->base_gaji / 26);
-            $gajiHadir += $gajiFulltime;
+        $data_karyawan = array_map(function ($recap) use ($startDateString, $endDateString) {
+            $recap['wa_recap_message'] = $this->salaryRecaps->whatsappMessage($recap, $startDateString, $endDateString);
+            return $recap;
+        }, $this->salaryRecaps->forPeriod($startDateString, $endDateString));
 
-            $data_karyawan[] = [
-                'name' => $u->name,
-                'base_gaji' => (float)$u->base_gaji,
-                'total_gaji' => $gajiHadir,
-                'cashbon' => $u->cashbon->values(),
-                'total_cashbon' => $totalCashbon,
-                'gaji_bersih' => $gajiHadir - $totalCashbon,
-                'hadir' => (int)$u->hadir_count,
-                'full_time' => $u->shift,
-                'data_absensi' => $u->absensi()->whereBetween('tanggal', [$startOfPeriod, $endOfPeriod])->get()->values(),
-            ];
+
+        // Kasbon yang dibayarkan tunai mengikuti waktu approval (sama dengan expected cash drawer).
+        $totalCashbon = (float) Cashbon::where('status', 'Disetujui')
+            ->whereBetween('approved_at', [$rangeStart, $rangeEnd])
+            ->sum('jumlah');
+        $transactionSummary = Transaction::excludeCanceled()
+            ->paidBetween($rangeStart, $rangeEnd)
+            ->selectRaw('COALESCE(SUM(sub_total), 0) as total_subtotal')
+            ->selectRaw('COALESCE(SUM(discount), 0) as total_discount')
+            ->selectRaw('COALESCE(SUM(CASE WHEN is_redeem = 1 THEN 1 ELSE 0 END), 0) as total_redeem_count')
+            ->selectRaw('COALESCE(SUM(CASE WHEN is_redeem = 1 THEN sub_total ELSE 0 END), 0) as total_redeem_value')
+            ->first();
+
+        $usedIngredients = $this->generateReport($rangeStart, $rangeEnd);
+        $redemIngredients = $this->generateReport($rangeStart, $rangeEnd, true);
+        $costByDate       = $usedIngredients['cost_by_date'];
+        foreach ($redemIngredients['cost_by_date'] as $date => $cost) {
+            $costByDate->put($date, (float) $costByDate->get($date, 0) + (float) $cost);
+        }
+        foreach ($returnHppByDate as $date => $amount) {
+            $costByDate->put($date, (float) $costByDate->get($date, 0) - (float) $amount);
         }
 
-
-        $usedIngredients = $this->generateReport($startOfPeriod, $endOfPeriod);
-        $redemIngredients = $this->generateReport($startOfPeriod, $endOfPeriod, true);
-        $costByDate       = $usedIngredients['cost_by_date'];
-        $omset = DB::table('transactions')
-            ->selectRaw('DATE(created_at) as date')
-            ->selectRaw('SUM(total_price) as omset')
-            ->selectRaw("SUM(CASE WHEN payment_method = 'QRIS' THEN total_price ELSE 0 END) as qris")
-            ->selectRaw("SUM(CASE WHEN payment_method = 'CASH' THEN total_price ELSE 0 END) as cash")
-            ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
-            ->groupByRaw('DATE(created_at)');
+        // Omset dikumpulkan per hari operasional (cutoff 05:00), lalu dikurangi retur sebagian.
+        $omsetByDate = Transaction::excludeCanceled()
+            ->paidBetween($rangeStart, $rangeEnd)
+            ->get(['paid_at', 'created_at', 'total_price', 'payment_method'])
+            ->groupBy(fn ($trx) => BusinessDay::dateFor($trx->paidDate()))
+            ->map(fn ($rows, $date) => (object) [
+                'date' => $date,
+                'omset' => (float) $rows->sum('total_price'),
+                'qris' => (float) $rows->where('payment_method', 'QRIS')->sum('total_price'),
+                'transfer' => (float) $rows->where('payment_method', 'TRANSFER')->sum('total_price'),
+                'cash' => (float) $rows->where('payment_method', 'CASH')->sum('total_price'),
+            ]);
+        foreach ($returnByDate as $date => $amount) {
+            $existing = $omsetByDate->get($date);
+            $omsetByDate->put($date, (object) [
+                'date' => $date,
+                'omset' => (float) ($existing->omset ?? 0) - (float) $amount,
+                'qris' => (float) ($existing->qris ?? 0),
+                'transfer' => (float) ($existing->transfer ?? 0),
+                'cash' => (float) ($existing->cash ?? 0),
+            ]);
+        }
 
         $drawer = DB::table('cash_drawers')
-            ->selectRaw('DATE(created_at) as date')
+            ->selectRaw('business_date as date')
             ->selectRaw('SUM(opening_balance) as opening_balance')
-            ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
-            ->groupByRaw('DATE(created_at)');
+            ->selectRaw('SUM(closing_balance) as closing_balance')
+            ->selectRaw('SUM(expected_balance) as expected_balance')
+            ->selectRaw('SUM(difference) as difference')
+            ->whereBetween('business_date', [$startDateString, $endDateString])
+            ->groupBy('business_date');
 
-        $splitOmset = $this->splitOmset($startOfPeriod, $endOfPeriod);
+        $splitOmset = $this->splitOmset($rangeStart, $rangeEnd);
 
-        $splitDays = max($splitOmset->count(), 1);
+        $drawerByDate = $drawer->get()->keyBy('date');
+        $dailyRows = collect();
+        for ($date = $startOfPeriod->copy()->startOfDay(); $date->lte($endDate); $date->addDay()) {
+            $key = $date->format('Y-m-d');
+            $o = $omsetByDate->get($key);
+            $d = $drawerByDate->get($key);
+            $dailyRows->push((object) [
+                'date' => $key,
+                'omset' => (float) ($o->omset ?? 0),
+                'qris' => (float) ($o->qris ?? 0),
+                'transfer' => (float) ($o->transfer ?? 0),
+                'cash' => (float) ($o->cash ?? 0),
+                'return_amount' => (float) ($returnByDate->get($key) ?? 0),
+                'opening_balance' => $d->opening_balance ?? 0,
+                'closing_balance' => $d->closing_balance ?? null,
+                'expected_balance' => $d->expected_balance ?? null,
+                'difference' => $d->difference ?? null,
+            ]);
+        }
 
-        $dataOmsetDaily = DB::query()
-            ->fromSub($omset, 'o')
-            ->leftJoinSub($drawer, 'd', 'o.date', '=', 'd.date')
-            ->orderBy('o.date')
-            ->get()
-            ->map(function ($r) use ($splitOmset, $sumOperational, $data_karyawan, $splitDays, $costByDate) {
+        $dataOmsetDaily = $dailyRows
+            ->map(function ($r) use ($splitOmset, $monthlyOperational, $data_karyawan, $costByDate, $wasteByDate, $feeByDate) {
                 $split = $splitOmset->get($r->date); // ini array atau null
                 $totalGaji = 0;
                 foreach ($data_karyawan as $karyawan) {
@@ -139,57 +270,101 @@ class ReportController extends Controller
                     'date'             => $r->date,
                     'omset'            => (float) $r->omset,
                     'qris'             => (float) $r->qris,
+                    'transfer'         => (float) ($r->transfer ?? 0),
+                    'return_amount'    => (float) ($r->return_amount ?? 0),
                     'opening_balance'  => (float) ($r->opening_balance ?? 0),
+                    'closing_balance'  => $r->closing_balance !== null ? (float) $r->closing_balance : null,
+                    'expected_balance' => $r->expected_balance !== null ? (float) $r->expected_balance : null,
+                    'difference'       => $r->difference !== null ? (float) $r->difference : null,
                     'cash'             => (float) $r->cash,
                     'total_cash'       => (float) $r->cash + (float) ($r->opening_balance ?? 0),
                     'bar'              => (float) ($split['bar'] ?? 0),
                     'kitchen'          => (float) ($split['kitchen'] ?? 0),
                     'unknown'          => (float) ($split['unknown'] ?? 0),
-                    'cost_operational' => $sumOperational / $splitDays,
+                    'cost_operational' => $monthlyOperational / Carbon::parse($r->date)->daysInMonth,
                     'cost_gaji'        => (float) $totalGaji,
                     'cost_bahan'       => (float) ($costByDate->get($r->date) ?? 0),
+                    'cost_waste'       => (float) ($wasteByDate->get($r->date) ?? 0),
+                    'cost_fee'         => (float) ($feeByDate->get($r->date) ?? 0),
                 ];
             });
 
 
-        $sumOperational = $sumOperational - $cashOut->where('kategori', 'Operasional')->sum('amount');
-        return Inertia::render('report/page', [
+        return [
             'operational'       => $operational,
             'sum_operational'   => $sumOperational,
             'cash_out'          => $cashOut,
+            'voids'             => $voidRows,
+            'returns'           => $returnList,
+            'total_returns'     => $totalReturns,
+            'total_return_hpp'  => $totalReturnHpp,
+            'total_cashbon'     => $totalCashbon,
+            'total_cash_out_cash' => $totalCashOutCash,
+            'total_cash_out_debit' => $totalCashOutDebit,
+            'total_cash_out_bar' => $totalCashOutBar,
+            'total_cash_out_kitchen' => $totalCashOutKitchen,
+            'total_cash_out_operational' => $totalCashOutOperational,
+            'total_cash_out_rnd' => $totalCashOutRnd,
+            'total_subtotal'    => (float) ($transactionSummary->total_subtotal ?? 0),
+            'total_discount'    => (float) ($transactionSummary->total_discount ?? 0),
+            'total_redeem_count' => (int) ($transactionSummary->total_redeem_count ?? 0),
+            'total_redeem_value' => (float) ($transactionSummary->total_redeem_value ?? 0),
+            'total_waste'       => $totalWaste,
+            'total_fees'        => $totalFees,
             'data_karyawan'     => $data_karyawan,
             'sum_ingredients'  => $usedIngredients['sum_ingredients'],
             'transactions_food' => $usedIngredients['transactions_food'],
             'transactions_drink' => $usedIngredients['transactions_drink'],
+            'transactions_unknown' => $usedIngredients['transactions_unknown'],
             'period' => $startOfPeriod->format('Y-m'),
             'data_omset_daily'  => $dataOmsetDaily,
             'redem_ingredients' => $redemIngredients['sum_ingredients'],
-            'startDate' => $startOfPeriod->toDateString(),
-            'endDate' => $endOfPeriod->toDateString(),
-        ]);
+            'startDate' => $startDateString,
+            'endDate' => $endDateString,
+            'business_day_cutoff' => BusinessDay::cutoff(),
+        ];
+    }
+
+    private function proratedOperationalCost(Carbon $start, Carbon $end, float $monthlyTotal): float
+    {
+        $periodStart = $start->copy()->startOfDay();
+        $periodEnd = $end->copy()->endOfDay();
+        $total = 0.0;
+        $cursor = $periodStart->copy()->startOfMonth();
+
+        while ($cursor->lte($periodEnd)) {
+            $monthStart = $cursor->copy()->startOfMonth();
+            $monthEnd = $cursor->copy()->endOfMonth();
+            $overlapStart = $periodStart->gt($monthStart) ? $periodStart : $monthStart;
+            $overlapEnd = $periodEnd->lt($monthEnd) ? $periodEnd : $monthEnd;
+
+            if ($overlapStart->lte($overlapEnd)) {
+                $days = (int) $overlapStart->copy()->startOfDay()->diffInDays($overlapEnd->copy()->startOfDay()) + 1;
+                $total += $monthlyTotal * ($days / $monthStart->daysInMonth);
+            }
+
+            $cursor->addMonthNoOverflow()->startOfMonth();
+        }
+
+        return $total;
     }
 
     private function splitOmset($startOfPeriod, $endOfPeriod)
     {
-        $foodCategory  = [2, 3, 4, 5, 6, 7, 8, 9, 18];
-        $drinkCategory = [1, 10, 11, 12, 14, 16, 17];
-
-        $foodSet  = array_flip($foodCategory);
-        $drinkSet = array_flip($drinkCategory);
-
-        $splitOmset = []; // ['2025-12-01' => ['bar'=>..., 'kitchen'=>... ]]
+        $splitOmset = []; // ['2025-12-01' => ['bar'=>..., 'kitchen'=>..., 'unknown'=>... ]]
 
         Transaction::query()
+            ->excludeCanceled()
             ->with([
                 'details.menu.category',
                 'details.variants.variantOption', // buat ambil price varian
             ])
-            ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
+            ->paidBetween($startOfPeriod, $endOfPeriod)
             ->where('total_price', '!=', 0)
             ->orderBy('id')
-            ->chunkById(300, function ($transactions) use (&$splitOmset, $foodSet, $drinkSet) {
+            ->chunkById(300, function ($transactions) use (&$splitOmset) {
                 foreach ($transactions as $trx) {
-                    $date = $trx->created_at->format('Y-m-d');
+                    $date = BusinessDay::dateFor($trx->paidDate());
 
                     if (!isset($splitOmset[$date])) {
                         $splitOmset[$date] = ['bar' => 0.0, 'kitchen' => 0.0, 'unknown' => 0.0];
@@ -199,23 +374,23 @@ class ReportController extends Controller
                         $menu = $detail->menu;
                         if (!$menu) continue;
 
-                        $categoryId = $menu->category->id ?? null;
+                        $categoryType = $menu->category->type ?? null;
                         $qty = (int) ($detail->quantity ?? 0);
                         if ($qty <= 0) continue;
 
-                        $base = (float) ($menu->price ?? 0);
+                        $base = (float) ($detail->price ?? $menu->price ?? 0);
 
-                        // variant price per item (sesuai transaksi)
+                        // variant price per item (snapshot transaksi, fallback harga master)
                         $variantPerItem = (float) $detail->variants->sum(function ($v) {
-                            return (float) ($v->variantOption->price ?? 0);
+                            return (float) ($v->price ?? $v->variantOption?->price ?? 0);
                         });
 
                         // total detail = (base + variant) * qty
                         $detailTotal = ($base + $variantPerItem) * $qty;
 
-                        if (isset($drinkSet[$categoryId])) {
+                        if ($categoryType === 'bar') {
                             $splitOmset[$date]['bar'] += $detailTotal;
-                        } elseif (isset($foodSet[$categoryId])) {
+                        } elseif ($categoryType === 'kitchen') {
                             $splitOmset[$date]['kitchen'] += $detailTotal;
                         } else {
                             $splitOmset[$date]['unknown'] += $detailTotal;
@@ -239,39 +414,31 @@ class ReportController extends Controller
 
     private function generateReport($startOfPeriod, $endOfPeriod, $isRedem = false): array
     {
-        $foodCategory  = [2, 3, 4, 5, 6, 7, 8, 9, 18];
-        $drinkCategory = [1, 10, 11, 12, 14, 16, 17];
-
-        $foodSet  = array_flip($foodCategory);
-        $drinkSet = array_flip($drinkCategory);
-
         $transFood      = [];
         $transDrink     = [];
         $transUnknown   = [];
         $sumIngredients = [];
         $costByDate     = [];
 
-        $operator = $isRedem ? '=' : '>';
-
         Transaction::query()
+            ->excludeCanceled()
             ->with([
                 'details.menu.category',
+                'details.ingredients',
                 'details.menu.recipes.bahanBakus.bahanBaku',
                 'details.variants.variantOption.variant',
             ])
-            ->whereBetween('created_at', [$startOfPeriod, $endOfPeriod])
-            ->where('total_price', $operator, 0)
+            ->paidBetween($startOfPeriod, $endOfPeriod)
+            ->where('is_redeem', $isRedem)
             ->orderBy('id')
             ->chunkById(300, function ($transactions) use (
                 &$transFood,
                 &$transDrink,
                 &$transUnknown,
-                &$costByDate,
-                $foodSet,
-                $drinkSet
+                &$costByDate
             ) {
                 foreach ($transactions as $transaction) {
-                    $date = $transaction->created_at->format('Y-m-d');
+                    $date = BusinessDay::dateFor($transaction->paidDate());
                     if (!isset($costByDate[$date])) {
                         $costByDate[$date] = 0.0;
                     }
@@ -281,21 +448,22 @@ class ReportController extends Controller
                         if (!$menu) continue;
 
                         $categoryId = $menu->category->id ?? null;
+                        $categoryType = $menu->category->type ?? null;
 
                         $quantity  = (int) $detail->quantity;
                         if ($quantity <= 0) continue;
 
-                        $basePrice = (float) ($menu->price ?? 0);
+                        $basePrice = (float) ($detail->price ?? $menu->price ?? 0);
 
                         $variantPricePerItem = (float) $detail->variants->sum(function ($variant) {
-                            return (float) ($variant->variantOption->price ?? 0);
+                            return (float) ($variant->price ?? $variant->variantOption?->price ?? 0);
                         });
 
                         $variantItems = $detail->variants->map(function ($variant) {
                             return [
                                 'variant_name' => $variant->variantOption->variant->name ?? null,
                                 'name'         => $variant->variantOption->name ?? null,
-                                'price'        => (float) ($variant->variantOption->price ?? 0),
+                                'price'        => (float) ($variant->price ?? $variant->variantOption?->price ?? 0),
                             ];
                         });
 
@@ -311,63 +479,63 @@ class ReportController extends Controller
                             ? $baseKey . ' - ' . implode(', ', $variantNames)
                             : $baseKey;
 
-                        // ==========================
-                        // PILIH RECIPE (tanpa query DB)
-                        // ==========================
-                        $recipe = $menu->recipes->first(); // default
                         $lowerDrinkKey = strtolower($drinkKey);
 
                         if (str_contains($lowerDrinkKey, 'large')) {
                             $drinkKey = $baseKey . ' - L';
-
-                            // resep varian: variant_options_id != null
-                            $recipe = $menu->recipes->firstWhere('variant_options_id', '!=', null) ?? $recipe;
                         } elseif (str_contains($lowerDrinkKey, 'reguler') || str_contains($lowerDrinkKey, 'regular')) {
                             $drinkKey = $baseKey . ' - R';
-                            $recipe = $menu->recipes->first() ?? $recipe;
                         }
 
                         // ==========================
-                        // HITUNG PEMAKAIAN BAHAN + COST (lebih aman)
+                        // HITUNG PEMAKAIAN BAHAN + COST
+                        // Snapshot transaksi dipakai dulu; transaksi lama fallback resep master.
                         // ==========================
                         $usedIngredients = [];
 
-                        if ($recipe && $recipe->bahanBakus && $recipe->bahanBakus->count() > 0) {
-                            foreach ($recipe->bahanBakus as $bahanResep) {
-                                $bb = $bahanResep->bahanBaku;
-
-                                $bahanId = (int) ($bahanResep->bahan_baku_id ?? 0);
-                                if ($bahanId <= 0) continue;
-
-                                $qtyUsed = (float) $bahanResep->jumlah * $quantity;
-
-                                $harga   = (float) ($bb->harga ?? 0);
-                                $perUnit = (float) ($bb->per_unit ?? 0);
-                                if ($perUnit <= 0) $perUnit = 1; // anti div 0
-
-                                $cost = ($harga / $perUnit) * $qtyUsed;
+                        if ($detail->ingredients->isNotEmpty()) {
+                            foreach ($detail->ingredients as $ing) {
+                                if ((float) $ing->quantity <= 0) continue;
 
                                 $usedIngredients[] = [
-                                    'bahan_baku_id' => $bahanId,
-                                    'name'          => $bb->name ?? null,
-                                    'unit'          => $bahanResep->satuan,
-                                    'quantity'      => $qtyUsed,
-                                    'cost'          => (float) $cost,
+                                    'bahan_baku_id' => $ing->bahan_baku_id,
+                                    'name'          => $ing->name,
+                                    'unit'          => $ing->unit,
+                                    'quantity'      => (float) $ing->quantity,
+                                    'cost'          => (float) $ing->total_cost,
                                 ];
                             }
-                        }
+                        } else {
+                            $recipe = $this->recipes->resolve(
+                                $menu,
+                                $detail->variants->pluck('variant_options_id')->all()
+                            );
 
-                        // Fallback: produk tanpa resep → estimasi 40% dari harga jual
-                        if (empty($usedIngredients)) {
-                            $estimatedCost = ($basePrice + $variantPricePerItem) * $quantity * 0.4;
-                            $usedIngredients[] = [
-                                'bahan_baku_id' => 0,
-                                'name'          => '(Estimasi 40% - ' . $baseKey . ')',
-                                'unit'          => '-',
-                                'quantity'      => (float) $quantity,
-                                'cost'          => (float) $estimatedCost,
-                                'estimated'     => true,
-                            ];
+                            if ($recipe && $recipe->bahanBakus->count() > 0) {
+                                foreach ($recipe->bahanBakus as $bahanResep) {
+                                    $bb = $bahanResep->bahanBaku;
+
+                                    $bahanId = (int) ($bahanResep->bahan_baku_id ?? 0);
+                                    if ($bahanId <= 0 || !$bb) continue;
+                                    if ($isRedem && $bb->is_redeem_excluded) continue;
+
+                                    $qtyUsed = (float) $bahanResep->jumlah * $quantity;
+
+                                    $harga   = (float) ($bb->harga ?? 0);
+                                    $perUnit = (float) ($bb->per_unit ?? 0);
+                                    if ($perUnit <= 0) $perUnit = 1; // anti div 0
+
+                                    $cost = ($harga / $perUnit) * $qtyUsed;
+
+                                    $usedIngredients[] = [
+                                        'bahan_baku_id' => $bahanId,
+                                        'name'          => $bb->name ?? null,
+                                        'unit'          => $bahanResep->satuan,
+                                        'quantity'      => $qtyUsed,
+                                        'cost'          => (float) $cost,
+                                    ];
+                                }
+                            }
                         }
 
                         // Akumulasi cost harian
@@ -392,7 +560,7 @@ class ReportController extends Controller
                         // ==========================
                         // BUCKET + MERGE CEPAT (tanpa merge/groupBy collection berulang)
                         // ==========================
-                        if (isset($foodSet[$categoryId])) {
+                        if ($categoryType === 'kitchen') {
                             $key = $baseKey;
 
                             if (!isset($transFood[$key])) {
@@ -413,7 +581,7 @@ class ReportController extends Controller
                                     $transFood[$key]['_ing_map'][$id]['cost'] += $ing['cost'];
                                 }
                             }
-                        } elseif (isset($drinkSet[$categoryId])) {
+                        } elseif ($categoryType === 'bar') {
                             $key = $drinkKey;
                             $row['menu'] = $key;
 
@@ -456,7 +624,7 @@ class ReportController extends Controller
         // ==========================
         // SUM BAHAN BAKU KESELURUHAN
         // ==========================
-        $allItems = array_merge(array_values($transFood), array_values($transDrink));
+        $allItems = array_merge(array_values($transFood), array_values($transDrink), array_values($transUnknown));
 
         foreach ($allItems as $item) {
             foreach ($item['used_ingredients'] as $ingredient) {

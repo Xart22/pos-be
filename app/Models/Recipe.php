@@ -2,10 +2,12 @@
 
 namespace App\Models;
 
+use App\Models\Concerns\LogsActivity;
 use Illuminate\Database\Eloquent\Model;
 
 class Recipe extends Model
 {
+    use LogsActivity;
     protected $guarded = [];
 
 

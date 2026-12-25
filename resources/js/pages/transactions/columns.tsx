@@ -2,7 +2,7 @@ import { DataTableColumnHeader } from '@/components/data-table-column-header';
 import { Button } from '@/components/ui/button';
 import { router } from '@inertiajs/react';
 import { ColumnDef } from '@tanstack/react-table';
-import { Eye } from 'lucide-react';
+import { Eye, XCircle } from 'lucide-react';
 
 export interface Transaction {
     id: number;
@@ -16,7 +16,11 @@ export interface Transaction {
     payment_method: string;
     cash: number;
     change: number;
+    status?: string;
     created_at: string;
+    paid_at?: string | null;
+    voided_at?: string | null;
+    void_reason?: string | null;
     user: {
         id: number;
         name: string;
@@ -55,9 +59,10 @@ export const columns: ColumnDef<Transaction>[] = [
         enableHiding: false,
     },
     {
-        accessorKey: 'created_at',
-        header: ({ column }) => <DataTableColumnHeader column={column} title="Waktu" />,
-        cell: ({ row }) => <div className="text-sm">{formatDate(row.getValue('created_at'))}</div>,
+        id: 'waktu',
+        accessorFn: (row) => row.paid_at ?? row.created_at,
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Waktu Bayar" />,
+        cell: ({ row }) => <div className="text-sm">{formatDate(row.original.paid_at ?? row.original.created_at)}</div>,
         enableSorting: true,
     },
     {
@@ -115,15 +120,62 @@ export const columns: ColumnDef<Transaction>[] = [
         enableSorting: true,
     },
     {
+        accessorKey: 'status',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="Status" />,
+        cell: ({ row }) => {
+            const status = row.original.status ?? 'PROCESS';
+            const canceled = status === 'CANCEL';
+            return (
+                <span
+                    className={`inline-flex rounded-full px-2 py-1 text-xs font-semibold ${canceled ? 'bg-red-100 text-red-800' : 'bg-green-100 text-green-800'}`}
+                    title={canceled ? row.original.void_reason ?? undefined : undefined}
+                >
+                    {canceled ? 'Dibatalkan' : 'Aktif'}
+                </span>
+            );
+        },
+        enableSorting: true,
+    },
+    {
         id: 'actions',
         header: () => <div className="text-center">Aksi</div>,
         cell: ({ row }) => {
             const transaction = row.original;
             return (
-                <div className="text-center">
+                <div className="flex justify-center gap-1">
                     <Button size="icon-sm" variant="ghost" onClick={() => router.get(`/transactions/detail/${transaction.id}`)}>
                         <Eye className="h-4 w-4" />
                     </Button>
+                    {transaction.status !== 'CANCEL' && (
+                        <Button size="sm" variant="secondary" asChild title="Retur sebagian">
+                            <a href={`/transactions/${transaction.id}/return`}>Retur</a>
+                        </Button>
+                    )}
+                    {transaction.status !== 'CANCEL' && (
+                        <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            title="Void transaksi (kembalikan stok)"
+                            onClick={() => {
+                                const reason = window.prompt(
+                                    `Batalkan transaksi ${transaction.order_id}? Stok bahan akan dikembalikan.\nAlasan void (wajib):`,
+                                    '',
+                                );
+                                if (reason === null) return;
+                                if (!reason.trim()) {
+                                    window.alert('Alasan void wajib diisi.');
+                                    return;
+                                }
+                                router.post(
+                                    `/transactions/${transaction.id}/void`,
+                                    { reason },
+                                    { preserveScroll: true },
+                                );
+                            }}
+                        >
+                            <XCircle className="h-4 w-4 text-red-500" />
+                        </Button>
+                    )}
                 </div>
             );
         },
