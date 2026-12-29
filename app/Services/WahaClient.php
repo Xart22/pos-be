@@ -43,21 +43,42 @@ class WahaClient
 
     public function start(): array
     {
+        $session = $this->sessionName();
         try {
             $response = Http::withHeaders($this->headers())
                 ->acceptJson()
                 ->timeout(15)
                 ->post($this->baseUrl() . '/api/sessions/start', [
-                    'name' => $this->sessionName(),
+                    'name' => $session,
                 ]);
 
-            if (!$response->successful()) {
-                return $this->payload('UNREACHABLE', $this->sessionName(), 'WAHA HTTP ' . $response->status());
+            if ($response->successful()) {
+                return $this->status();
             }
 
-            return $this->status();
+            // WAHA 2026 kadang membalas 422 "already started" walau status FAILED.
+            if (in_array($response->status(), [409, 422], true)) {
+                $current = $this->status();
+                if ($current['status'] === 'FAILED') {
+                    $restart = Http::withHeaders($this->headers())
+                        ->acceptJson()
+                        ->timeout(30)
+                        ->post($this->baseUrl() . '/api/sessions/' . rawurlencode($session) . '/restart', [
+                            'name' => $session,
+                        ]);
+                    if ($restart->successful()) {
+                        return $this->status();
+                    }
+                    return $this->payload('UNREACHABLE', $session, 'WAHA HTTP ' . $restart->status());
+                }
+                if ($current['status'] !== 'UNREACHABLE') {
+                    return $current;
+                }
+            }
+
+            return $this->payload('UNREACHABLE', $session, 'WAHA HTTP ' . $response->status());
         } catch (\Throwable $e) {
-            return $this->payload('UNREACHABLE', $this->sessionName(), $e->getMessage());
+            return $this->payload('UNREACHABLE', $session, $e->getMessage());
         }
     }
 
