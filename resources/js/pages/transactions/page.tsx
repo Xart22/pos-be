@@ -18,6 +18,7 @@ interface CashDrawer {
     difference: number | null;
     correction_note?: string | null;
     corrected_at?: string | null;
+    closed_at?: string | null;
     created_at: string;
 }
 
@@ -154,8 +155,23 @@ const TransactionsPage = ({ transactions, cashDrawer, selectedDate: initialDate,
                 {cashDrawer && (
                     <Card>
                         <CardHeader>
-                            <CardTitle>Informasi Cash Drawer</CardTitle>
-                            <CardDescription>Dibuka pada {formatDate(cashDrawer.created_at)}</CardDescription>
+                            <div className="flex items-center gap-2">
+                                <CardTitle>Informasi Cash Drawer</CardTitle>
+                                <span
+                                    className={`rounded px-2 py-1 text-xs font-medium ${
+                                        cashDrawer.closed_at
+                                            ? 'bg-gray-100 text-gray-700'
+                                            : 'bg-green-100 text-green-800'
+                                    }`}
+                                >
+                                    {cashDrawer.closed_at ? 'Sudah Ditutup' : 'Aktif'}
+                                </span>
+                            </div>
+                            <CardDescription>
+                                {cashDrawer.closed_at
+                                    ? `Dibuka ${formatDate(cashDrawer.created_at)} • Ditutup ${formatDate(cashDrawer.closed_at)}`
+                                    : `Dibuka pada ${formatDate(cashDrawer.created_at)}`}
+                            </CardDescription>
                         </CardHeader>
                         <CardContent>
                             <div className="grid gap-2 md:grid-cols-4">

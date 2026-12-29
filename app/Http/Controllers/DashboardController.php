@@ -3,12 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\Absensi;
-use App\Models\BankAccount;
 use App\Models\Cashbon;
 use App\Models\CashOut;
 use App\Models\Category;
 use App\Models\Menu;
 use App\Models\Operational;
+use App\Models\PayrollPayment;
 use App\Models\Transaction;
 use App\Models\TransactionReturn;
 use App\Models\User;
@@ -281,7 +281,6 @@ class DashboardController extends Controller
 
 
         $absensis = Absensi::where('user_id', Auth::id())
-            ->where('keterangan', null)
             ->orderBy('tanggal', 'desc')
             ->get()
             ->map(function ($absensi) {
@@ -297,14 +296,37 @@ class DashboardController extends Controller
         } else {
             $type = "Absen Masuk";
         }
+
+        $payrollPeriod = $startOfPeriod->format('Y-m');
+        $payrollPayments = PayrollPayment::where('user_id', Auth::id())
+            ->orderByDesc('period')
+            ->get();
+        $currentPayrollPayment = $payrollPayments->firstWhere('period', $payrollPeriod);
+        $formatPayrollPayment = fn (?PayrollPayment $payment) => $payment ? [
+            'id' => $payment->id,
+            'period' => $payment->period,
+            'total_gaji' => (float) $payment->total_gaji,
+            'total_cashbon' => (float) $payment->total_cashbon,
+            'take_home' => (float) $payment->take_home,
+            'paid_at' => $payment->paid_at?->format('Y-m-d H:i'),
+            'note' => $payment->note,
+        ] : null;
+
         return Inertia::render('dashboard/pegawai/dashboard', [
+            'payrollPeriod' => $payrollPeriod,
+            'payrollPayment' => $formatPayrollPayment($currentPayrollPayment),
+            'payrollHistory' => $payrollPayments->map(fn ($payment) => $formatPayrollPayment($payment))->values(),
             'absensis' => $absensis,
+            'fullTimeCount' => $absensis->where('shift', 'Full Time')->count(),
             'totalEarnings' => $absensis->sum(function ($absensi) {
                 $cleanValue = str_replace(['Rp', '.', ','], '', $absensi->take_home_pay);
                 return (int)$cleanValue;
             }),
             'paid' => Cashbon::where('user_id', Auth::id())->where('status', 'Disetujui')->whereBetween('tanggal', [$startOfPeriod->toDateString(), $endOfPeriod->toDateString()])->sum('jumlah'),
-            'bankAccounts' => BankAccount::where('is_active', true)->orderBy('name')->get(['id', 'name', 'type']),
+            'cashbonHistory' => Cashbon::where('user_id', Auth::id())
+                ->orderByDesc('tanggal')
+                ->orderByDesc('id')
+                ->get(['id', 'kode', 'tanggal', 'jumlah', 'source', 'status', 'keterangan', 'created_at']),
 
             'type' => $type,
         ]);

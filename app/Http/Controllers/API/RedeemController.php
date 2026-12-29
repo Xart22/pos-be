@@ -32,6 +32,7 @@ class RedeemController extends Controller
             'items.*.options' => 'nullable|array',
             'items.*.options.*.variant_id' => 'required|exists:variants,id',
             'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+            'items.*.note' => 'nullable|string|max:500',
         ]);
 
         try {

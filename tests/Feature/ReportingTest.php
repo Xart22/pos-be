@@ -14,6 +14,7 @@ use App\Models\Transaction;
 use App\Models\User;
 use App\Support\BusinessDay;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
 use Inertia\Testing\AssertableInertia as Assert;
 
 uses(RefreshDatabase::class);
@@ -144,6 +145,9 @@ it('uses HPP snapshots in report and includes only non-excluded redeem ingredien
             $expectedOperational = (3100000 / now()->daysInMonth) * now()->day;
 
             return abs($rows->sum('cost_bahan') - 302000.0) < 0.01
+                && abs($rows->sum('cost_bahan_unknown') - 302000.0) < 0.01
+                && abs($rows->sum('cost_bahan_bar')) < 0.01
+                && abs($rows->sum('cost_bahan_kitchen')) < 0.01
                 && abs($rows->sum('cost_operational') - $expectedOperational) < 0.01;
         })
         ->where('sum_ingredients', function ($items) {
@@ -161,6 +165,110 @@ it('uses HPP snapshots in report and includes only non-excluded redeem ingredien
                 && (float) $items[$this->coffee->id]['cost'] === 100000.0;
         })
     );
+});
+
+it('uses 35 percent of selling price as HPP fallback for menu without recipe', function () {
+    $kitchen = Category::create(['name' => 'Kitchen Fallback', 'position' => 1, 'type' => 'kitchen']);
+    $menu = Menu::create([
+        'category_id' => $kitchen->id,
+        'name' => 'Menu Tanpa Resep',
+        'price' => 30000,
+        'description' => 'Test',
+        'image' => '',
+        'image_local' => '',
+        'stock' => 10,
+        'is_active' => true,
+        'is_online' => false,
+    ]);
+
+    $this->postJson('/api/transactions/process', [
+        'transaction_id' => 'RPT-FALLBACK-1',
+        'type' => 'DINE_IN',
+        'payment_method' => 'CASH',
+        'cash' => 60000,
+        'total' => 60000,
+        'sub_total' => 60000,
+        'discount' => 0,
+        'items' => [[
+            'menu_id' => $menu->id,
+            'quantity' => 2,
+        ]],
+    ])->assertOk();
+
+    $this->withoutVite();
+    $this->actingAs($this->admin)->get('/report')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('report/page')
+            ->where('data_omset_daily', function ($rows) {
+                $rows = collect($rows);
+                return abs($rows->sum('cost_bahan') - 21000.0) < 0.01
+                    && abs($rows->sum('cost_bahan_kitchen') - 21000.0) < 0.01
+                    && abs($rows->sum('cost_bahan_bar')) < 0.01
+                    && abs($rows->sum('cost_bahan_unknown')) < 0.01;
+            })
+            ->where('sum_ingredients', function ($items) {
+                $row = collect($items)->firstWhere('bahan_baku_id', 0);
+                return $row !== null
+                    && abs((float) $row['cost'] - 21000.0) < 0.01
+                    && (float) $row['quantity'] === 2.0
+                    && str_contains($row['name'], '35%');
+            })
+            ->where('transactions_food', function ($rows) {
+                $row = collect($rows)->firstWhere('name', 'Menu Tanpa Resep');
+                return $row !== null
+                    && abs((float) collect($row['used_ingredients'])->sum('cost') - 21000.0) < 0.01;
+            })
+        );
+});
+
+it('allocates transaction discount proportionally to category omset and rekap totals', function () {
+    $this->travelTo(Carbon::parse('2026-12-28 10:00:00', 'Asia/Jakarta'));
+    $bar = Category::create(['name' => 'Bar Diskon', 'position' => 2, 'type' => 'bar']);
+    $menu = Menu::create([
+        'category_id' => $bar->id,
+        'name' => 'Menu Diskon',
+        'price' => 10000,
+        'description' => 'Test',
+        'image' => '',
+        'image_local' => '',
+        'stock' => 10,
+        'is_active' => true,
+        'is_online' => false,
+    ]);
+
+    $this->postJson('/api/transactions/process', [
+        'transaction_id' => 'RPT-DISCOUNT-1',
+        'type' => 'DINE_IN',
+        'payment_method' => 'CASH',
+        'cash' => 15000,
+        'total' => 15000,
+        'sub_total' => 20000,
+        'discount' => 5000,
+        'items' => [['menu_id' => $menu->id, 'quantity' => 2]],
+    ])->assertOk();
+
+    $this->withoutVite();
+    $this->actingAs($this->admin)->get('/report/2026-12-28/2026-12-28')
+        ->assertOk()
+        ->assertInertia(fn (Assert $page) => $page
+            ->component('report/page')
+            ->where('transactions_drink', function ($rows) {
+                $row = collect($rows)->firstWhere('name', 'Menu Diskon');
+                return $row !== null && abs((float) $row['total_price'] - 15000.0) < 0.01;
+            })
+            ->where('data_omset_daily', function ($rows) {
+                $row = collect($rows)->firstWhere('date', '2026-12-28');
+                return $row !== null
+                    && abs((float) $row['omset'] - 15000.0) < 0.01
+                    && abs((float) $row['bar'] - 15000.0) < 0.01
+                    && abs((float) $row['kitchen']) < 0.01
+                    && abs(((float) $row['bar'] + (float) $row['kitchen'] + (float) $row['unknown']) - (float) $row['omset']) < 0.01;
+            })
+            ->where('bep.fixed_cost_monthly', fn ($v) => abs((float) $v - 5700000.0) < 0.01)
+            ->where('bep.bep_monthly', fn ($v) => abs((float) $v - 10687500.0) < 0.01)
+            ->where('bep.bep_daily', fn ($v) => abs((float) $v - (10687500.0 / 31)) < 0.01)
+        );
 });
 
 it('excludes canceled transactions and calculates dashboard salary and operational cost correctly', function () {

@@ -13,6 +13,7 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\MenuController;
 use App\Http\Controllers\OperationalController;
 use App\Http\Controllers\PaymentSettlementController;
+use App\Http\Controllers\PayrollPaymentController;
 use App\Http\Controllers\PeriodClosingController;
 use App\Http\Controllers\RecipeController;
 use App\Http\Controllers\ReportController;
@@ -237,6 +238,12 @@ Route::middleware(['auth', 'verified',])->group(function () {
 
     Route::get('/report/{start?}/{end?}', [ReportController::class, 'index'])
         ->name('report.index');
+
+    Route::post('/payroll-payments', [PayrollPaymentController::class, 'store'])
+        ->name('payroll-payments.store');
+
+    Route::delete('/payroll-payments/{payment}', [PayrollPaymentController::class, 'destroy'])
+        ->name('payroll-payments.destroy');
 });
 
 require __DIR__ . '/settings.php';

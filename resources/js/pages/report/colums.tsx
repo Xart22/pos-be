@@ -47,6 +47,10 @@ export const omsetColumns: ColumnDef<{
     closing_balance?: number | null;
     expected_balance?: number | null;
     difference?: number | null;
+    cost_bahan?: number;
+    cost_bahan_bar?: number;
+    cost_bahan_kitchen?: number;
+    cost_bahan_unknown?: number;
     cost_waste?: number;
     cost_fee?: number;
 }>[] = [
@@ -95,6 +99,27 @@ export const omsetColumns: ColumnDef<{
             const costBahan = getValue() as number;
             return <span>{formatRupiah(costBahan ?? 0)}</span>;
         },
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'cost_bahan_bar',
+        id: 'cost_bahan_bar',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="HPP Bar" />,
+        cell: ({ getValue }) => <span>{formatRupiah(Number(getValue() ?? 0))}</span>,
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'cost_bahan_kitchen',
+        id: 'cost_bahan_kitchen',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="HPP Kitchen" />,
+        cell: ({ getValue }) => <span>{formatRupiah(Number(getValue() ?? 0))}</span>,
+        enableSorting: true,
+    },
+    {
+        accessorKey: 'cost_bahan_unknown',
+        id: 'cost_bahan_unknown',
+        header: ({ column }) => <DataTableColumnHeader column={column} title="HPP Lainnya" />,
+        cell: ({ getValue }) => <span>{formatRupiah(Number(getValue() ?? 0))}</span>,
         enableSorting: true,
     },
     {

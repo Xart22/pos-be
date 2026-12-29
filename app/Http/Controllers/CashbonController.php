@@ -27,6 +27,9 @@ class CashbonController extends Controller
 
         return Inertia::render('cashbon/page', [
             'cashbons' => $cashbons,
+            'bankAccounts' => BankAccount::where('is_active', true)
+                ->orderBy('name')
+                ->get(['id', 'name', 'account_number']),
         ]);
     }
 
@@ -35,27 +38,18 @@ class CashbonController extends Controller
         $validated = $request->validate([
             'amount' => 'required|numeric|min:1',
             'source' => 'required|in:Cash,Transfer',
-            'bank_account_id' => 'nullable|exists:bank_accounts,id',
             'keterangan' => 'nullable|string|max:1000',
         ]);
-
-        if ($validated['source'] === 'Transfer') {
-            $account = BankAccount::whereKey($validated['bank_account_id'] ?? 0)->where('is_active', true)->first();
-            if (!$account) {
-                throw ValidationException::withMessages([
-                    'bank_account_id' => 'Pilih rekening bank tujuan untuk kasbon Transfer.',
-                ]);
-            }
-        }
 
         $tanggal = BusinessDay::dateFor(now());
         $this->periods->assertOpen($tanggal, 'tanggal');
 
+        // Pegawai cukup memilih Cash/Transfer. Rekening sumber dipilih admin saat approval.
         Cashbon::create([
             'user_id' => Auth::id(),
             'jumlah' => $validated['amount'],
             'source' => $validated['source'],
-            'bank_account_id' => $validated['source'] === 'Transfer' ? $validated['bank_account_id'] : null,
+            'bank_account_id' => null,
             'status' => 'Diajukan',
             'tanggal' => $tanggal,
             'keterangan' => $validated['keterangan'] ?? null,
@@ -71,6 +65,7 @@ class CashbonController extends Controller
         $validated = $request->validate([
             'status' => 'required|in:Disetujui,Ditolak',
             'keterangan' => 'nullable|string|max:1000',
+            'bank_account_id' => 'nullable|integer|exists:bank_accounts,id',
         ]);
 
         if ($cashbon->status !== 'Diajukan') {
@@ -83,6 +78,15 @@ class CashbonController extends Controller
             if (($cashbon->source ?? 'Cash') === 'Cash' && !CashDrawer::whereNull('closed_at')->exists()) {
                 return back()->with('error', 'Kasbon Cash butuh cash drawer aktif. Buka cash drawer dulu atau minta pegawai memilih Transfer.');
             }
+
+            if (($cashbon->source ?? 'Cash') === 'Transfer') {
+                $bankAccountId = $validated['bank_account_id'] ?? $cashbon->bank_account_id;
+                $account = BankAccount::whereKey($bankAccountId ?? 0)->where('is_active', true)->first();
+                if (!$account) {
+                    return back()->with('error', 'Pilih rekening sumber aktif untuk kasbon Transfer.');
+                }
+                $validated['bank_account_id'] = $account->id;
+            }
         }
 
         try {
@@ -90,6 +94,11 @@ class CashbonController extends Controller
                 $cashbon->status = $validated['status'];
                 if (array_key_exists('keterangan', $validated)) {
                     $cashbon->keterangan = $validated['keterangan'];
+                }
+                if ($validated['status'] === 'Disetujui') {
+                    $cashbon->bank_account_id = ($cashbon->source ?? 'Cash') === 'Transfer'
+                        ? $validated['bank_account_id']
+                        : null;
                 }
                 $cashbon->save();
             });

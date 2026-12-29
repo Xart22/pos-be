@@ -127,6 +127,50 @@ it('records non-stock cash out without changing stock and reduces cash drawer ex
         ->assertJsonPath('breakdown.difference', 0);
 });
 
+it('filters cash outs to the active drawer session only when requested', function () {
+    $old = CashOut::create([
+        'tanggal' => now()->subDay()->toDateString(),
+        'description' => 'Cash out sesi lama',
+        'kategori' => 'Lainnya',
+        'source' => 'Cash',
+        'amount' => 5000,
+    ]);
+    \Illuminate\Support\Facades\DB::table('cash_outs')->where('id', $old->id)->update([
+        'created_at' => now()->subDay(),
+        'updated_at' => now()->subDay(),
+    ]);
+
+    // Tanpa drawer aktif, session=active mengembalikan kosong.
+    $this->getJson('/api/cash-outs?session=active')
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+
+    $this->postJson('/api/start-open-cash-drawer', ['opening_balance' => 100000])->assertOk();
+    $this->postJson('/api/cash-outs', [
+        'source' => 'Cash',
+        'kategori' => 'Lainnya',
+        'description' => 'Cash out sesi aktif',
+        'total' => 10000,
+        'rows' => [],
+    ])->assertCreated();
+
+    $this->getJson('/api/cash-outs?session=active')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.description', 'Cash out sesi aktif');
+
+    // Tanpa parameter session, history lama tetap tersedia untuk web.
+    $this->getJson('/api/cash-outs')
+        ->assertOk()
+        ->assertJsonCount(2, 'data');
+
+    $this->postJson('/api/start-open-cash-drawer/close', ['closing_balance' => 90000])->assertOk();
+
+    $this->getJson('/api/cash-outs?session=active')
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+});
+
 it('rejects POS cash out with Cash source when no drawer is active', function () {
     $bahan = BahanBaku::create([
         'kode' => 'TANPA-DRAWER',

@@ -290,6 +290,7 @@ class TransactionService
                 'menu_id' => $menu->id,
                 'quantity' => $quantity,
                 'price' => $menu->price,
+                'note' => $item['note'] ?? null,
             ]);
 
             foreach ($options as $option) {

@@ -6,9 +6,11 @@ use App\Models\Cashbon;
 use App\Models\CashOut;
 use App\Models\Operational;
 use App\Models\PaymentSettlement;
+use App\Models\PayrollPayment;
 use App\Models\PeriodClosing;
 use App\Models\Transaction;
 use App\Models\TransactionReturn;
+use App\Models\TransactionReturnItem;
 use App\Models\User;
 use App\Models\Waste;
 use App\Services\RecipeResolver;
@@ -22,6 +24,9 @@ use Illuminate\Support\Carbon;
 
 class ReportController extends Controller
 {
+    // HPP estimasi untuk menu/varian yang belum punya resep.
+    private const FALLBACK_HPP_RATE = 0.35;
+
     public function __construct(
         private RecipeResolver $recipes,
         private SalaryRecapService $salaryRecaps,
@@ -53,6 +58,8 @@ class ReportController extends Controller
                 $data['snapshot_closed_at'] = $snapshot->created_at?->format('Y-m-d H:i:s');
                 $data['snapshot_note'] = $snapshot->note;
                 $data['canSendSalaryRecap'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
+                $data['canManagePayroll'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
+                $data = $this->attachPayrollPayments($data, $this->payrollPeriodFor($startDateString, $endDateString));
 
                 return Inertia::render('report/page', $data);
             }
@@ -63,6 +70,7 @@ class ReportController extends Controller
         $data['snapshot_closed_at'] = null;
         $data['snapshot_note'] = null;
         $data['canSendSalaryRecap'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
+        $data['canManagePayroll'] = in_array(Auth::user()?->role, ['admin', 'owner'], true);
 
         return Inertia::render('report/page', $data);
     }
@@ -104,7 +112,13 @@ class ReportController extends Controller
         $totalFees = (float) $settlementRows->sum('fee_amount');
 
         // Retur/refund sebagian: mengurangi omset & HPP di periode retur (adjustment period).
-        $returnRows = TransactionReturn::with(['transaction:id,order_id', 'user:id,name', 'bankAccount:id,name'])
+        $returnRows = TransactionReturn::with([
+            'transaction:id,order_id',
+            'user:id,name',
+            'bankAccount:id,name',
+            'items.detail.menu.category',
+            'items.detail.ingredients',
+        ])
             ->whereBetween('tanggal', [$startDateString, $endDateString])
             ->orderByDesc('tanggal')
             ->orderByDesc('id')
@@ -183,12 +197,69 @@ class ReportController extends Controller
 
         $usedIngredients = $this->generateReport($rangeStart, $rangeEnd);
         $redemIngredients = $this->generateReport($rangeStart, $rangeEnd, true);
-        $costByDate       = $usedIngredients['cost_by_date'];
-        foreach ($redemIngredients['cost_by_date'] as $date => $cost) {
-            $costByDate->put($date, (float) $costByDate->get($date, 0) + (float) $cost);
+        $costByDate = $usedIngredients['cost_by_date'];
+        $costBarByDate = $usedIngredients['cost_by_date_bar'];
+        $costKitchenByDate = $usedIngredients['cost_by_date_kitchen'];
+        $costUnknownByDate = $usedIngredients['cost_by_date_unknown'];
+
+        $mergeCosts = function ($source) use (&$costByDate) {
+            foreach ($source as $date => $cost) {
+                $costByDate->put($date, (float) $costByDate->get($date, 0) + (float) $cost);
+            }
+        };
+        $mergeCosts($redemIngredients['cost_by_date']);
+        foreach ($redemIngredients['cost_by_date_bar'] as $date => $cost) {
+            $costBarByDate->put($date, (float) $costBarByDate->get($date, 0) + (float) $cost);
+        }
+        foreach ($redemIngredients['cost_by_date_kitchen'] as $date => $cost) {
+            $costKitchenByDate->put($date, (float) $costKitchenByDate->get($date, 0) + (float) $cost);
+        }
+        foreach ($redemIngredients['cost_by_date_unknown'] as $date => $cost) {
+            $costUnknownByDate->put($date, (float) $costUnknownByDate->get($date, 0) + (float) $cost);
+        }
+
+        // Retur restock mengurangi HPP di kategori asal item.
+        $returnHppByCategory = ['bar' => [], 'kitchen' => [], 'unknown' => []];
+        foreach ($returnRows as $ret) {
+            foreach ($ret->items as $returnItem) {
+                if (!$returnItem->restock || !$returnItem->detail) {
+                    continue;
+                }
+                $detail = $returnItem->detail;
+                $ratioQty = (int) $returnItem->quantity / max(1, (int) $detail->quantity);
+                $itemHpp = 0.0;
+                foreach ($detail->ingredients as $ing) {
+                    if ((float) $ing->quantity > 0) {
+                        $itemHpp += (float) $ing->total_cost * $ratioQty;
+                    }
+                }
+                $type = $detail->menu?->category?->type;
+                $bucket = in_array($type, ['bar', 'kitchen'], true) ? $type : 'unknown';
+                $returnHppByCategory[$bucket][$ret->tanggal] =
+                    ($returnHppByCategory[$bucket][$ret->tanggal] ?? 0.0) + $itemHpp;
+            }
+        }
+        foreach ($returnHppByCategory['bar'] as $date => $amount) {
+            $costBarByDate->put($date, (float) $costBarByDate->get($date, 0) - (float) $amount);
+        }
+        foreach ($returnHppByCategory['kitchen'] as $date => $amount) {
+            $costKitchenByDate->put($date, (float) $costKitchenByDate->get($date, 0) - (float) $amount);
+        }
+        foreach ($returnHppByCategory['unknown'] as $date => $amount) {
+            $costUnknownByDate->put($date, (float) $costUnknownByDate->get($date, 0) - (float) $amount);
         }
         foreach ($returnHppByDate as $date => $amount) {
             $costByDate->put($date, (float) $costByDate->get($date, 0) - (float) $amount);
+        }
+        // Pastikan jumlah split selalu sama dengan total HPP (selisih pembulatan masuk Unknown).
+        foreach ($costByDate as $date => $total) {
+            $splitTotal = (float) $costBarByDate->get($date, 0)
+                + (float) $costKitchenByDate->get($date, 0)
+                + (float) $costUnknownByDate->get($date, 0);
+            $diff = (float) $total - $splitTotal;
+            if (abs($diff) > 0.001) {
+                $costUnknownByDate->put($date, (float) $costUnknownByDate->get($date, 0) + $diff);
+            }
         }
 
         // Omset dikumpulkan per hari operasional (cutoff 05:00), lalu dikurangi retur sebagian.
@@ -223,7 +294,7 @@ class ReportController extends Controller
             ->whereBetween('business_date', [$startDateString, $endDateString])
             ->groupBy('business_date');
 
-        $splitOmset = $this->splitOmset($rangeStart, $rangeEnd);
+        $splitOmset = $this->splitOmset($rangeStart, $rangeEnd, $startDateString, $endDateString);
 
         $drawerByDate = $drawer->get()->keyBy('date');
         $dailyRows = collect();
@@ -246,7 +317,7 @@ class ReportController extends Controller
         }
 
         $dataOmsetDaily = $dailyRows
-            ->map(function ($r) use ($splitOmset, $monthlyOperational, $data_karyawan, $costByDate, $wasteByDate, $feeByDate) {
+            ->map(function ($r) use ($splitOmset, $monthlyOperational, $data_karyawan, $costByDate, $costBarByDate, $costKitchenByDate, $costUnknownByDate, $wasteByDate, $feeByDate) {
                 $split = $splitOmset->get($r->date); // ini array atau null
                 $totalGaji = 0;
                 foreach ($data_karyawan as $karyawan) {
@@ -284,13 +355,49 @@ class ReportController extends Controller
                     'cost_operational' => $monthlyOperational / Carbon::parse($r->date)->daysInMonth,
                     'cost_gaji'        => (float) $totalGaji,
                     'cost_bahan'       => (float) ($costByDate->get($r->date) ?? 0),
+                    'cost_bahan_bar'   => (float) ($costBarByDate->get($r->date) ?? 0),
+                    'cost_bahan_kitchen' => (float) ($costKitchenByDate->get($r->date) ?? 0),
+                    'cost_bahan_unknown' => (float) ($costUnknownByDate->get($r->date) ?? 0),
                     'cost_waste'       => (float) ($wasteByDate->get($r->date) ?? 0),
                     'cost_fee'         => (float) ($feeByDate->get($r->date) ?? 0),
                 ];
             });
 
+        // BEP: biaya tetap bulanan / rasio kontribusi (1 - HPP - fee MDR - waste).
+        $totalPeriodOmset = (float) $dataOmsetDaily->sum('omset');
+        $totalPeriodHpp = (float) $dataOmsetDaily->sum('cost_bahan');
+        $hppRate = $totalPeriodOmset > 0
+            ? max(0.0, min(0.95, $totalPeriodHpp / $totalPeriodOmset))
+            : self::FALLBACK_HPP_RATE;
+        $feeRate = $totalPeriodOmset > 0 ? max(0.0, (float) $totalFees / $totalPeriodOmset) : 0.0;
+        $wasteRate = $totalPeriodOmset > 0 ? max(0.0, (float) $totalWaste / $totalPeriodOmset) : 0.0;
+        $contributionRate = 1.0 - $hppRate - $feeRate - $wasteRate;
+        $monthlyPayroll = (float) collect($data_karyawan)->sum('base_gaji');
+        $fixedMonthly = $monthlyOperational + $monthlyPayroll;
+        $bepMonthly = $contributionRate > 0.01 ? $fixedMonthly / $contributionRate : null;
+        $daysInMonth = max(1, $endDate->daysInMonth);
+        $reportDays = max(1, $startDate->diffInDays($endDate) + 1);
+        $averageDailyOmset = $totalPeriodOmset / $reportDays;
+        $bepDaily = $bepMonthly !== null ? $bepMonthly / $daysInMonth : null;
+        $bep = [
+            'operational_monthly' => (float) $monthlyOperational,
+            'payroll_monthly' => $monthlyPayroll,
+            'fixed_cost_monthly' => $fixedMonthly,
+            'hpp_rate' => $hppRate,
+            'fee_rate' => $feeRate,
+            'waste_rate' => $wasteRate,
+            'contribution_rate' => $contributionRate,
+            'bep_monthly' => $bepMonthly,
+            'bep_daily' => $bepDaily,
+            'days_in_month' => $daysInMonth,
+            'report_days' => $reportDays,
+            'period_omset' => $totalPeriodOmset,
+            'average_daily_omset' => $averageDailyOmset,
+            'daily_gap' => $bepDaily !== null ? $averageDailyOmset - $bepDaily : null,
+        ];
 
-        return [
+        $result = [
+            'bep'               => $bep,
             'operational'       => $operational,
             'sum_operational'   => $sumOperational,
             'cash_out'          => $cashOut,
@@ -323,6 +430,46 @@ class ReportController extends Controller
             'endDate' => $endDateString,
             'business_day_cutoff' => BusinessDay::cutoff(),
         ];
+
+        return $this->attachPayrollPayments($result, $this->payrollPeriodFor($startDateString, $endDateString));
+    }
+
+    private function payrollPeriodFor(string $startDate, string $endDate): ?string
+    {
+        $start = Carbon::parse($startDate);
+        $end = Carbon::parse($endDate);
+
+        return $start->format('Y-m') === $end->format('Y-m') ? $start->format('Y-m') : null;
+    }
+
+    private function attachPayrollPayments(array $data, ?string $period): array
+    {
+        $payments = $period
+            ? PayrollPayment::where('period', $period)->get()->keyBy('user_id')
+            : collect();
+        $paidByNames = User::whereIn('id', $payments->pluck('paid_by')->filter()->unique())
+            ->pluck('name', 'id');
+
+        $dataKaryawan = $data['data_karyawan'] ?? [];
+        foreach ($dataKaryawan as &$recap) {
+            $payment = $payments->get($recap['id'] ?? null);
+            $recap['payroll_payment'] = $payment ? [
+                'id' => $payment->id,
+                'period' => $payment->period,
+                'total_gaji' => (float) $payment->total_gaji,
+                'total_cashbon' => (float) $payment->total_cashbon,
+                'take_home' => (float) $payment->take_home,
+                'paid_at' => $payment->paid_at?->format('Y-m-d H:i'),
+                'paid_by' => $payment->paid_by ? ($paidByNames[$payment->paid_by] ?? 'User #' . $payment->paid_by) : null,
+                'note' => $payment->note,
+            ] : null;
+        }
+        unset($recap);
+
+        $data['data_karyawan'] = $dataKaryawan;
+        $data['payrollPeriod'] = $period;
+
+        return $data;
     }
 
     private function proratedOperationalCost(Carbon $start, Carbon $end, float $monthlyTotal): float
@@ -349,7 +496,7 @@ class ReportController extends Controller
         return $total;
     }
 
-    private function splitOmset($startOfPeriod, $endOfPeriod)
+    private function splitOmset($startOfPeriod, $endOfPeriod, ?string $returnStartDate = null, ?string $returnEndDate = null)
     {
         $splitOmset = []; // ['2025-12-01' => ['bar'=>..., 'kitchen'=>..., 'unknown'=>... ]]
 
@@ -370,6 +517,10 @@ class ReportController extends Controller
                         $splitOmset[$date] = ['bar' => 0.0, 'kitchen' => 0.0, 'unknown' => 0.0];
                     }
 
+                    $subTotal = (float) ($trx->sub_total ?? 0);
+                    $netTotal = (float) ($trx->total_price ?? 0);
+                    $ratio = $subTotal > 0 ? max(0, $netTotal) / $subTotal : 0.0;
+
                     foreach ($trx->details as $detail) {
                         $menu = $detail->menu;
                         if (!$menu) continue;
@@ -385,8 +536,8 @@ class ReportController extends Controller
                             return (float) ($v->price ?? $v->variantOption?->price ?? 0);
                         });
 
-                        // total detail = (base + variant) * qty
-                        $detailTotal = ($base + $variantPerItem) * $qty;
+                        // Alokasikan diskon transaksi proporsional ke detail (net setelah diskon).
+                        $detailTotal = ($base + $variantPerItem) * $qty * $ratio;
 
                         if ($categoryType === 'bar') {
                             $splitOmset[$date]['bar'] += $detailTotal;
@@ -397,6 +548,26 @@ class ReportController extends Controller
                         }
                     }
                 }
+            });
+
+        // Retur sebagian mengurangi omset kategori pada tanggal retur.
+        $returnFrom = $returnStartDate ?? Carbon::parse($startOfPeriod)->toDateString();
+        $returnTo = $returnEndDate ?? Carbon::parse($endOfPeriod)->toDateString();
+        TransactionReturnItem::query()
+            ->whereHas('transactionReturn', fn ($q) => $q->whereBetween('tanggal', [$returnFrom, $returnTo]))
+            ->with(['transactionReturn:id,tanggal', 'detail.menu.category'])
+            ->get()
+            ->each(function (TransactionReturnItem $item) use (&$splitOmset) {
+                $returnDate = $item->transactionReturn?->tanggal;
+                $type = $item->detail?->menu?->category?->type;
+                if (!$returnDate) {
+                    return;
+                }
+                if (!isset($splitOmset[$returnDate])) {
+                    $splitOmset[$returnDate] = ['bar' => 0.0, 'kitchen' => 0.0, 'unknown' => 0.0];
+                }
+                $bucket = in_array($type, ['bar', 'kitchen'], true) ? $type : 'unknown';
+                $splitOmset[$returnDate][$bucket] -= (float) $item->amount;
             });
 
         // kalau mau format seperti map sebelumnya:
@@ -419,6 +590,9 @@ class ReportController extends Controller
         $transUnknown   = [];
         $sumIngredients = [];
         $costByDate     = [];
+        $costBarByDate = [];
+        $costKitchenByDate = [];
+        $costUnknownByDate = [];
 
         Transaction::query()
             ->excludeCanceled()
@@ -435,12 +609,21 @@ class ReportController extends Controller
                 &$transFood,
                 &$transDrink,
                 &$transUnknown,
-                &$costByDate
+                &$costByDate,
+                &$costBarByDate,
+                &$costKitchenByDate,
+                &$costUnknownByDate
             ) {
                 foreach ($transactions as $transaction) {
                     $date = BusinessDay::dateFor($transaction->paidDate());
+                    $grossSubtotal = (float) ($transaction->sub_total ?? 0);
+                    $netTotal = (float) ($transaction->total_price ?? 0);
+                    $discountRatio = $grossSubtotal > 0 ? max(0, $netTotal) / $grossSubtotal : 0.0;
                     if (!isset($costByDate[$date])) {
                         $costByDate[$date] = 0.0;
+                        $costBarByDate[$date] = 0.0;
+                        $costKitchenByDate[$date] = 0.0;
+                        $costUnknownByDate[$date] = 0.0;
                     }
 
                     foreach ($transaction->details as $detail) {
@@ -492,8 +675,10 @@ class ReportController extends Controller
                         // Snapshot transaksi dipakai dulu; transaksi lama fallback resep master.
                         // ==========================
                         $usedIngredients = [];
+                        $hasRecipe = false;
 
                         if ($detail->ingredients->isNotEmpty()) {
+                            $hasRecipe = true;
                             foreach ($detail->ingredients as $ing) {
                                 if ((float) $ing->quantity <= 0) continue;
 
@@ -512,6 +697,7 @@ class ReportController extends Controller
                             );
 
                             if ($recipe && $recipe->bahanBakus->count() > 0) {
+                                $hasRecipe = true;
                                 foreach ($recipe->bahanBakus as $bahanResep) {
                                     $bb = $bahanResep->bahanBaku;
 
@@ -538,9 +724,30 @@ class ReportController extends Controller
                             }
                         }
 
-                        // Akumulasi cost harian
+                        if (!$hasRecipe) {
+                            $itemRevenue = ($basePrice + $variantPricePerItem) * $quantity;
+                            if ($itemRevenue > 0) {
+                                $usedIngredients[] = [
+                                    'bahan_baku_id' => 0,
+                                    'name'          => 'Estimasi HPP 35% (resep belum ada)',
+                                    'unit'          => 'Porsi',
+                                    'quantity'      => $quantity,
+                                    'cost'          => round($itemRevenue * self::FALLBACK_HPP_RATE, 2),
+                                ];
+                            }
+                        }
+
+                        // Akumulasi cost harian (total + per kelompok laporan)
                         foreach ($usedIngredients as $ing) {
-                            $costByDate[$date] += (float) $ing['cost'];
+                            $cost = (float) $ing['cost'];
+                            $costByDate[$date] += $cost;
+                            if ($categoryType === 'kitchen') {
+                                $costKitchenByDate[$date] += $cost;
+                            } elseif ($categoryType === 'bar') {
+                                $costBarByDate[$date] += $cost;
+                            } else {
+                                $costUnknownByDate[$date] += $cost;
+                            }
                         }
 
                         // ==========================
@@ -552,7 +759,7 @@ class ReportController extends Controller
                             'quantity'      => $quantity,
                             'base_price'    => $basePrice,
                             'variant_price' => $variantPricePerItem,
-                            'total_price'   => ($basePrice + $variantPricePerItem) * $quantity,
+                            'total_price'   => ($basePrice + $variantPricePerItem) * $quantity * $discountRatio,
                             'variants'      => $variantItems,
                             'used_ingredients' => $usedIngredients,
                         ];
@@ -651,6 +858,9 @@ class ReportController extends Controller
             'transactions_unknown' => array_values($transUnknown),
             'sum_ingredients'      => array_values($sumIngredients),
             'cost_by_date'         => collect($costByDate),
+            'cost_by_date_bar'     => collect($costBarByDate),
+            'cost_by_date_kitchen' => collect($costKitchenByDate),
+            'cost_by_date_unknown' => collect($costUnknownByDate),
         ];
     }
 

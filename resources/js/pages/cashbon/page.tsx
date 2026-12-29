@@ -1,11 +1,14 @@
 import { DataTable } from '@/components/data-table';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import formatRupiah from '@/helper/formatRupiah';
 import AppLayout from '@/layouts/app-layout';
 import { BreadcrumbItem } from '@/types';
 import { Head, router } from '@inertiajs/react';
 import { ColumnDef } from '@tanstack/react-table';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 type CashbonRow = {
     id: number;
@@ -19,8 +22,15 @@ type CashbonRow = {
     user?: { name: string; nip: string | number } | null;
 };
 
+type BankAccountOption = {
+    id: number;
+    name: string;
+    account_number?: string | null;
+};
+
 type CashbonPageProps = {
     cashbons: CashbonRow[];
+    bankAccounts: BankAccountOption[];
 };
 
 const breadcrumbs: BreadcrumbItem[] = [{ title: 'Kasbon', href: '/cashbon' }];
@@ -32,7 +42,10 @@ const statusClass: Record<string, string> = {
     Dibatalkan: 'bg-gray-100 text-gray-800',
 };
 
-export default function CashbonPage({ cashbons }: CashbonPageProps) {
+export default function CashbonPage({ cashbons, bankAccounts }: CashbonPageProps) {
+    const [approveTarget, setApproveTarget] = useState<CashbonRow | null>(null);
+    const [selectedBankId, setSelectedBankId] = useState('');
+
     const columns = useMemo<ColumnDef<CashbonRow>[]>(
         () => [
             {
@@ -63,10 +76,15 @@ export default function CashbonPage({ cashbons }: CashbonPageProps) {
                             className={`rounded px-2 py-1 text-xs font-medium ${source === 'Transfer' ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800'}`}
                         >
                             {source}
-                            {source === 'Transfer' && row.original.bank_account?.name ? ` - ${row.original.bank_account.name}` : ''}
                         </span>
                     );
                 },
+            },
+            {
+                id: 'bank_account',
+                accessorFn: (row) => row.bank_account?.name ?? '-',
+                header: 'Rekening Sumber',
+                cell: ({ row, getValue }) => (row.original.source === 'Transfer' ? (getValue() as string) : '-'),
             },
             {
                 accessorKey: 'status',
@@ -96,13 +114,24 @@ export default function CashbonPage({ cashbons }: CashbonPageProps) {
                         );
                     };
 
+                    const approve = () => {
+                        if ((cashbon.source ?? 'Cash') !== 'Transfer') {
+                            updateStatus('Disetujui');
+                            return;
+                        }
+                        setSelectedBankId(
+                            cashbon.bank_account?.id
+                                ? String(cashbon.bank_account.id)
+                                : bankAccounts[0]
+                                  ? String(bankAccounts[0].id)
+                                  : '',
+                        );
+                        setApproveTarget(cashbon);
+                    };
+
                     return (
                         <div className="flex gap-2">
-                            <Button
-                                size="sm"
-                                title={`Setujui (${cashbon.source ?? 'Cash'})`}
-                                onClick={() => updateStatus('Disetujui')}
-                            >
+                            <Button size="sm" title={`Setujui (${cashbon.source ?? 'Cash'})`} onClick={approve}>
                                 Setujui
                             </Button>
                             <Button
@@ -121,8 +150,24 @@ export default function CashbonPage({ cashbons }: CashbonPageProps) {
                 },
             },
         ],
-        [],
+        [bankAccounts],
     );
+
+    const confirmTransferApproval = () => {
+        if (!approveTarget) return;
+        if (!selectedBankId) {
+            window.alert('Pilih rekening sumber dana terlebih dahulu.');
+            return;
+        }
+        router.patch(
+            `/cashbon/${approveTarget.id}/status`,
+            { status: 'Disetujui', bank_account_id: selectedBankId },
+            {
+                preserveScroll: true,
+                onSuccess: () => setApproveTarget(null),
+            },
+        );
+    };
 
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
@@ -131,14 +176,58 @@ export default function CashbonPage({ cashbons }: CashbonPageProps) {
                 <div>
                     <h1 className="text-2xl font-bold">Kasbon Karyawan</h1>
                     <p className="text-sm text-muted-foreground">
-                        Setujui atau tolak pengajuan kasbon karyawan. Saat disetujui, sistem mengikuti pilihan pegawai: Cash mengurangi
-                        cash drawer, Transfer dicatat sebagai Cash Out Debit.
+                        Setujui atau tolak pengajuan kasbon karyawan. Cash mengurangi cash drawer. Transfer: admin memilih rekening
+                        sumber aktif, lalu dicatat sebagai Cash Out Debit dan mengurangi saldo rekening.
                     </p>
                 </div>
                 <div className="rounded-xl border p-4">
-                    <DataTable columns={columns} data={cashbons} enableSearching filterColumn={['kode', 'tanggal', 'source', 'status']} />
+                    <DataTable columns={columns} data={cashbons} enableSearching filterColumn={['kode', 'tanggal', 'source', 'bank_account', 'status']} />
                 </div>
             </div>
+
+            <Dialog open={!!approveTarget} onOpenChange={(open) => !open && setApproveTarget(null)}>
+                <DialogContent className="sm:max-w-[425px]">
+                    <DialogHeader>
+                        <DialogTitle>Setujui Kasbon Transfer</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                        <p className="text-sm text-muted-foreground">
+                            {approveTarget
+                                ? `${approveTarget.user?.name ?? '-'} • ${formatRupiah(Number(approveTarget.jumlah ?? 0))}`
+                                : ''}
+                        </p>
+                        <div className="space-y-2">
+                            <Label>Rekening Sumber Dana</Label>
+                            <Select value={selectedBankId} onValueChange={setSelectedBankId}>
+                                <SelectTrigger className="w-full">
+                                    <SelectValue placeholder="Pilih rekening sumber" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                    {bankAccounts.map((account) => (
+                                        <SelectItem key={account.id} value={String(account.id)}>
+                                            {account.name}
+                                            {account.account_number ? ` (${account.account_number})` : ''}
+                                        </SelectItem>
+                                    ))}
+                                </SelectContent>
+                            </Select>
+                            {bankAccounts.length === 0 && (
+                                <p className="text-xs text-red-500">
+                                    Belum ada rekening aktif. Tambahkan di Rekening & Bank terlebih dahulu.
+                                </p>
+                            )}
+                        </div>
+                        <DialogFooter>
+                            <Button type="button" variant="secondary" onClick={() => setApproveTarget(null)}>
+                                Batal
+                            </Button>
+                            <Button type="button" onClick={confirmTransferApproval}>
+                                Setujui & Catat Debit
+                            </Button>
+                        </DialogFooter>
+                    </div>
+                </DialogContent>
+            </Dialog>
         </AppLayout>
     );
 }

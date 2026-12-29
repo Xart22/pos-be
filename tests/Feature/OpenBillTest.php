@@ -24,7 +24,7 @@ beforeEach(function () {
         'created_at' => now()->subMinute(),
         'updated_at' => now()->subMinute(),
     ]);
-    $category = Category::create(['name' => 'Coffee', 'position' => 0]);
+    $category = Category::create(['name' => 'Coffee', 'position' => 0, 'type' => 'kitchen']);
     $this->menu = Menu::create([
         'category_id' => $category->id,
         'name' => 'Kopi',
@@ -50,12 +50,19 @@ it('opens, adds items, lists, settles an open bill and hides it from today trans
         'items' => [[
             'menu_id' => $this->menu->id,
             'quantity' => 1,
+            'note' => 'Less ice',
         ]],
     ])->assertCreated();
 
     $bill = Transaction::where('order_id', 'S-OPEN-1')->firstOrFail();
     expect($bill->payment_status)->toBe('UNPAID')
-        ->and((int) $this->menu->fresh()->stock)->toBe(9);
+        ->and((int) $this->menu->fresh()->stock)->toBe(9)
+        ->and($bill->details()->first()->note)->toBe('Less ice');
+
+    $this->getJson('/api/transactions/get-transaction/'.$bill->id)
+        ->assertOk()
+        ->assertJsonPath('data.data.0.category_type', 'kitchen')
+        ->assertJsonPath('data.data.0.note', 'Less ice');
 
     $this->postJson('/api/transactions/open-bill/S-OPEN-1/items', [
         'sub_total' => 40000,
@@ -73,7 +80,8 @@ it('opens, adds items, lists, settles an open bill and hides it from today trans
     $this->getJson('/api/transactions/open-bills')
         ->assertOk()
         ->assertJsonPath('data.0.order_id', 'S-OPEN-1')
-        ->assertJsonPath('data.0.items.0.quantity', 1);
+        ->assertJsonPath('data.0.items.0.quantity', 1)
+        ->assertJsonPath('data.0.items.0.note', 'Less ice');
 
     $this->getJson('/api/transactions/get-trasactions-today')
         ->assertOk()

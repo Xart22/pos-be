@@ -13,12 +13,36 @@ import { Head, router } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { columns } from './columns';
 
+type CashbonHistoryRow = {
+    id: number;
+    kode: string;
+    tanggal: string;
+    jumlah: number | string;
+    source?: string | null;
+    status: string;
+    keterangan?: string | null;
+};
+
+type PayrollPaymentRow = {
+    id: number;
+    period: string;
+    total_gaji: number;
+    total_cashbon: number;
+    take_home: number;
+    paid_at?: string | null;
+    note?: string | null;
+};
+
 type DashboardProps = {
     absensis: Absensi[];
+    fullTimeCount: number;
     totalEarnings: number;
     paid: number;
     type: string;
-    bankAccounts?: { id: number; name: string; type: string }[];
+    cashbonHistory?: CashbonHistoryRow[];
+    payrollPeriod?: string | null;
+    payrollPayment?: PayrollPaymentRow | null;
+    payrollHistory?: PayrollPaymentRow[];
 };
 
 const breadcrumbs: BreadcrumbItem[] = [
@@ -28,7 +52,17 @@ const breadcrumbs: BreadcrumbItem[] = [
     },
 ];
 
-export default function Dashboard({ absensis, totalEarnings, paid, type, bankAccounts = [] }: DashboardProps) {
+export default function Dashboard({
+    absensis,
+    fullTimeCount,
+    totalEarnings,
+    paid,
+    type,
+    cashbonHistory = [],
+    payrollPeriod,
+    payrollPayment,
+    payrollHistory = [],
+}: DashboardProps) {
     // check the time today
     const today = new Date();
     const currentHour = today.getHours();
@@ -50,7 +84,6 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
 
     const [amount, setAmount] = useState<string>('');
     const [cashbonSource, setCashbonSource] = useState<'Cash' | 'Transfer'>('Cash');
-    const [cashbonBankAccountId, setCashbonBankAccountId] = useState<string>('');
 
     const [dialogRequestCashbonOpen, setDialogRequestCashbonOpen] = useState(false);
     const [dialogOpen, setDialogOpen] = useState(false);
@@ -58,24 +91,15 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
     const handleSumitRequestCashbon = (e: React.FormEvent<HTMLFormElement>) => {
         e.preventDefault();
 
-        if (cashbonSource === 'Transfer' && !cashbonBankAccountId) {
-            window.alert('Pilih rekening bank tujuan transfer.');
-            return;
-        }
-
         const formData = new FormData();
         formData.append('amount', amount);
         formData.append('source', cashbonSource);
-        if (cashbonSource === 'Transfer') {
-            formData.append('bank_account_id', cashbonBankAccountId);
-        }
 
         router.post('/cashbon/request', formData, {
             onSuccess: () => {
                 //close the dialog
                 setAmount('');
                 setCashbonSource('Cash');
-                setCashbonBankAccountId('');
                 setDialogRequestCashbonOpen(false);
             },
             onError: (error) => {
@@ -138,7 +162,16 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
                     <div className="rounded-xl border border-border dark:border-gray-700">
                         <Card className="flex h-full flex-col items-center justify-center p-6 text-center">
                             <h2 className="text-base font-semibold text-muted-foreground">Total Absensi</h2>
-                            <p className="mt-2 text-3xl font-bold text-primary">{absensis.length} Hari</p>
+                            <div className="mt-2 flex items-center justify-center gap-6">
+                                <div>
+                                    <p className="text-3xl font-bold text-primary">{absensis.length} Hari</p>
+                                    <p className="text-xs text-muted-foreground">Hadir</p>
+                                </div>
+                                <div>
+                                    <p className="text-3xl font-bold text-primary">{fullTimeCount} Kali</p>
+                                    <p className="text-xs text-muted-foreground">Full Time</p>
+                                </div>
+                            </div>
                         </Card>
                     </div>
 
@@ -226,6 +259,24 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
                                     <p className="text-base font-bold text-blue-600">{convertToRupiah(totalEarnings.toString(), 'Rp ')}</p>
                                 </div>
                             </div>
+                            <div className="mt-4 w-full max-w-md rounded-lg border border-border p-3 text-sm dark:border-gray-700">
+                                <p className="font-medium">
+                                    Status Gaji {payrollPeriod ?? ''}:{' '}
+                                    <span
+                                        className={`rounded px-2 py-0.5 text-xs font-medium ${
+                                            payrollPayment ? 'bg-green-100 text-green-800' : 'bg-yellow-100 text-yellow-800'
+                                        }`}
+                                    >
+                                        {payrollPayment ? 'Sudah Dibayar' : 'Belum Dibayar'}
+                                    </span>
+                                </p>
+                                {payrollPayment && (
+                                    <p className="mt-1 text-xs text-muted-foreground">
+                                        Take home {convertToRupiah(Number(payrollPayment.take_home ?? 0).toString(), 'Rp ')} •{' '}
+                                        {payrollPayment.paid_at}
+                                    </p>
+                                )}
+                            </div>
                             <Dialog open={dialogRequestCashbonOpen} onOpenChange={setDialogRequestCashbonOpen}>
                                 <DialogTrigger asChild>
                                     <Button size="lg" className="w-full max-w-xs">
@@ -263,32 +314,9 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
                                                 </SelectContent>
                                             </Select>
                                             <p className="text-xs text-muted-foreground">
-                                                Pilih Cash kalau uang diambil tunai dari drawer, Transfer kalau dikirim ke rekening.
+                                                Pilih Cash kalau uang diambil tunai dari drawer, Transfer kalau dikirim ke rekening. Rekening sumber dana dipilih admin saat menyetujui.
                                             </p>
                                         </div>
-
-                                        {cashbonSource === 'Transfer' && (
-                                            <div className="space-y-2">
-                                                <Label>Rekening Tujuan Transfer</Label>
-                                                <Select value={cashbonBankAccountId} onValueChange={setCashbonBankAccountId}>
-                                                    <SelectTrigger className="w-full">
-                                                        <SelectValue placeholder="Pilih rekening" />
-                                                    </SelectTrigger>
-                                                    <SelectContent>
-                                                        {bankAccounts.map((account) => (
-                                                            <SelectItem key={account.id} value={String(account.id)}>
-                                                                {account.name} ({account.type})
-                                                            </SelectItem>
-                                                        ))}
-                                                    </SelectContent>
-                                                </Select>
-                                                {bankAccounts.length === 0 && (
-                                                    <p className="text-xs text-red-500">
-                                                        Belum ada rekening aktif. Hubungi admin.
-                                                    </p>
-                                                )}
-                                            </div>
-                                        )}
 
                                         <DialogFooter>
                                             <Button type="submit" className="w-full bg-green-600 hover:bg-green-700">
@@ -306,6 +334,100 @@ export default function Dashboard({ absensis, totalEarnings, paid, type, bankAcc
                 <div className="relative w-full overflow-hidden rounded-xl border border-border dark:border-gray-700">
                     <div className="px-4 py-8 md:px-8">
                         <DataTable columns={columns} data={absensis} filterColumn={['kode', 'name', 'harga', 'stock', 'satuan', 'deskripsi']} />
+                    </div>
+                </div>
+
+                {/* Riwayat Pengajuan Kasbon */}
+                <div className="relative w-full overflow-hidden rounded-xl border border-border dark:border-gray-700">
+                    <div className="px-4 py-4 md:px-8">
+                        <h2 className="text-base font-semibold">Riwayat Pengajuan Kasbon</h2>
+                        <p className="text-xs text-muted-foreground">Semua pengajuan kasbon Anda beserta status approval admin.</p>
+                    </div>
+                    <div className="overflow-x-auto px-4 pb-6 md:px-8">
+                        {cashbonHistory.length === 0 ? (
+                            <p className="py-4 text-sm text-muted-foreground">Belum ada pengajuan kasbon.</p>
+                        ) : (
+                            <table className="w-full text-sm">
+                                <thead className="bg-muted text-left">
+                                    <tr>
+                                        <th className="px-3 py-2">Tanggal</th>
+                                        <th className="px-3 py-2">Kode</th>
+                                        <th className="px-3 py-2 text-right">Jumlah</th>
+                                        <th className="px-3 py-2">Diterima</th>
+                                        <th className="px-3 py-2">Status</th>
+                                        <th className="px-3 py-2">Keterangan</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {cashbonHistory.map((cashbon) => {
+                                        const statusClass =
+                                            cashbon.status === 'Disetujui'
+                                                ? 'bg-green-100 text-green-800'
+                                                : cashbon.status === 'Ditolak'
+                                                  ? 'bg-red-100 text-red-800'
+                                                  : 'bg-yellow-100 text-yellow-800';
+                                        return (
+                                            <tr key={cashbon.id} className="border-t">
+                                                <td className="px-3 py-2">{cashbon.tanggal}</td>
+                                                <td className="px-3 py-2 text-xs">{cashbon.kode}</td>
+                                                <td className="px-3 py-2 text-right font-medium">
+                                                    {convertToRupiah(Number(cashbon.jumlah ?? 0).toString(), 'Rp ')}
+                                                </td>
+                                                <td className="px-3 py-2">{cashbon.source || 'Cash'}</td>
+                                                <td className="px-3 py-2">
+                                                    <span className={`rounded px-2 py-1 text-xs font-medium ${statusClass}`}>{cashbon.status}</span>
+                                                </td>
+                                                <td className="px-3 py-2">{cashbon.keterangan || '-'}</td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        )}
+                    </div>
+                </div>
+
+                {/* Riwayat Pembayaran Gaji */}
+                <div className="relative w-full overflow-hidden rounded-xl border border-border dark:border-gray-700">
+                    <div className="px-4 py-4 md:px-8">
+                        <h2 className="text-base font-semibold">Riwayat Pembayaran Gaji</h2>
+                        <p className="text-xs text-muted-foreground">Gaji yang sudah ditandai dibayar oleh admin/owner.</p>
+                    </div>
+                    <div className="overflow-x-auto px-4 pb-6 md:px-8">
+                        {payrollHistory.length === 0 ? (
+                            <p className="py-4 text-sm text-muted-foreground">Belum ada pembayaran gaji.</p>
+                        ) : (
+                            <table className="w-full text-sm">
+                                <thead className="bg-muted text-left">
+                                    <tr>
+                                        <th className="px-3 py-2">Periode</th>
+                                        <th className="px-3 py-2 text-right">Total Gaji</th>
+                                        <th className="px-3 py-2 text-right">Kasbon</th>
+                                        <th className="px-3 py-2 text-right">Take Home</th>
+                                        <th className="px-3 py-2">Dibayar</th>
+                                        <th className="px-3 py-2">Catatan</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {payrollHistory.map((payroll) => (
+                                        <tr key={payroll.id} className="border-t">
+                                            <td className="px-3 py-2">{payroll.period}</td>
+                                            <td className="px-3 py-2 text-right">
+                                                {convertToRupiah(Number(payroll.total_gaji ?? 0).toString(), 'Rp ')}
+                                            </td>
+                                            <td className="px-3 py-2 text-right">
+                                                {convertToRupiah(Number(payroll.total_cashbon ?? 0).toString(), 'Rp ')}
+                                            </td>
+                                            <td className="px-3 py-2 text-right font-semibold">
+                                                {convertToRupiah(Number(payroll.take_home ?? 0).toString(), 'Rp ')}
+                                            </td>
+                                            <td className="px-3 py-2">{payroll.paid_at || '-'}</td>
+                                            <td className="px-3 py-2">{payroll.note || '-'}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        )}
                     </div>
                 </div>
             </div>

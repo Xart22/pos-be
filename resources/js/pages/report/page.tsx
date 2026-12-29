@@ -4,6 +4,7 @@ import { Head, router } from '@inertiajs/react';
 import { DataTable } from '@/components/data-table';
 import { DataTableColumnHeader } from '@/components/data-table-column-header';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import formatRupiah from '@/helper/formatRupiah';
 import AppLayout from '@/layouts/app-layout';
 import { BreadcrumbItem, CashOut, EmployeeReport, IngredientSummary, Operational, StockRow } from '@/types';
@@ -74,12 +75,33 @@ type ReportProps = {
         cost_operational: number;
         cost_gaji: number;
         cost_bahan: number;
+        cost_bahan_bar?: number;
+        cost_bahan_kitchen?: number;
+        cost_bahan_unknown?: number;
         cost_waste: number;
         cost_fee: number;
     }[];
     startDate?: string;
     endDate?: string;
     canSendSalaryRecap?: boolean;
+    canManagePayroll?: boolean;
+    payrollPeriod?: string | null;
+    bep?: {
+        operational_monthly: number;
+        payroll_monthly: number;
+        fixed_cost_monthly: number;
+        hpp_rate: number;
+        fee_rate: number;
+        waste_rate: number;
+        contribution_rate: number;
+        bep_monthly: number | null;
+        bep_daily: number | null;
+        days_in_month: number;
+        report_days: number;
+        period_omset: number;
+        average_daily_omset: number;
+        daily_gap: number | null;
+    } | null;
     is_snapshot?: boolean;
     snapshot_closed_at?: string | null;
     snapshot_note?: string | null;
@@ -130,15 +152,20 @@ export default function ReportPage({
     startDate,
     endDate,
     canSendSalaryRecap = false,
+    canManagePayroll = false,
+    payrollPeriod = null,
+    bep = null,
     is_snapshot = false,
     snapshot_closed_at,
     snapshot_note,
 }: ReportProps) {
-    const hppOf = (rows: StockRow[]) =>
-        rows.reduce((sum, record) => sum + (record.used_ingredients ?? []).reduce((s, ing) => s + (Number(ing.cost) || 0), 0), 0);
-
     const totalOmset = data_omset_daily.reduce((sum, record) => sum + record.omset, 0);
     const totalHpp = data_omset_daily.reduce((sum, record) => sum + Number(record.cost_bahan || 0), 0);
+    const totalHppBar = data_omset_daily.reduce((sum, record) => sum + Number(record.cost_bahan_bar || 0), 0);
+    const totalHppKitchen = data_omset_daily.reduce((sum, record) => sum + Number(record.cost_bahan_kitchen || 0), 0);
+    const totalHppUnknown = data_omset_daily.reduce((sum, record) => sum + Number(record.cost_bahan_unknown || 0), 0);
+    const totalBarOmset = data_omset_daily.reduce((sum, record) => sum + Number(record.bar || 0), 0);
+    const totalKitchenOmset = data_omset_daily.reduce((sum, record) => sum + Number(record.kitchen || 0), 0);
     const totalTransfer = data_omset_daily.reduce((sum, record) => sum + Number(record.transfer || 0), 0);
     const totalOperational = data_omset_daily.reduce((sum, record) => sum + record.cost_operational, 0);
     const totalGajiBeban = data_omset_daily.reduce((sum, record) => sum + record.cost_gaji, 0);
@@ -163,11 +190,103 @@ export default function ReportPage({
     // ====== STATE FILTER TANGGAL ======
     const [start, setStart] = useState(startDate ?? '');
     const [end, setEnd] = useState(endDate ?? '');
+    const [attendanceEmployee, setAttendanceEmployee] = useState<EmployeeReport | null>(null);
 
     const employeeColumns = useMemo<ColumnDef<EmployeeReport>[]>(() => {
-        if (!canSendSalaryRecap) return rekapKaryawanColumns;
+        const attendanceColumn: ColumnDef<EmployeeReport> = {
+            id: 'absensi',
+            header: () => <div className="text-center">Detail Absensi</div>,
+            cell: ({ row }) => {
+                const count = row.original.data_absensi?.length ?? 0;
+                return (
+                    <div className="text-center">
+                        <Button type="button" size="sm" variant="outline" onClick={() => setAttendanceEmployee(row.original)}>
+                            Lihat Absensi ({count})
+                        </Button>
+                    </div>
+                );
+            },
+            enableSorting: false,
+        };
+
+        const payrollColumn: ColumnDef<EmployeeReport> = {
+            id: 'payroll',
+            header: () => <div className="text-center">Status Gaji</div>,
+            cell: ({ row }) => {
+                const employee = row.original;
+                const payment = employee.payroll_payment;
+
+                const markPaid = () => {
+                    if (!payrollPeriod) {
+                        window.alert('Filter periode harus berada dalam satu bulan untuk menandai gaji dibayar.');
+                        return;
+                    }
+                    const note = window.prompt(`Catatan pembayaran gaji ${employee.name} (opsional):`, '');
+                    if (note === null) return;
+                    router.post(
+                        '/payroll-payments',
+                        { user_id: employee.id, period: payrollPeriod, note: note || null },
+                        { preserveScroll: true },
+                    );
+                };
+
+                const unmarkPaid = () => {
+                    if (!payment) return;
+                    const reason = window.prompt('Alasan membatalkan status gaji dibayar (wajib):');
+                    if (reason === null) return;
+                    if (!reason.trim()) {
+                        window.alert('Alasan wajib diisi.');
+                        return;
+                    }
+                    router.delete(`/payroll-payments/${payment.id}`, {
+                        data: { reason: reason.trim() },
+                        preserveScroll: true,
+                    });
+                };
+
+                if (payment) {
+                    return (
+                        <div className="space-y-1 text-center">
+                            <span className="inline-block rounded bg-green-100 px-2 py-1 text-xs font-medium text-green-800">
+                                Sudah Dibayar
+                            </span>
+                            <div className="text-xs text-muted-foreground">{payment.paid_at}</div>
+                            <div className="text-xs">Take home: {formatRupiah(Number(payment.take_home ?? 0))}</div>
+                            {canManagePayroll && (
+                                <Button type="button" size="sm" variant="destructive" onClick={unmarkPaid}>
+                                    Batalkan
+                                </Button>
+                            )}
+                        </div>
+                    );
+                }
+
+                return (
+                    <div className="space-y-1 text-center">
+                        <span className="inline-block rounded bg-yellow-100 px-2 py-1 text-xs font-medium text-yellow-800">
+                            Belum Dibayar
+                        </span>
+                        {canManagePayroll && payrollPeriod && (
+                            <div>
+                                <Button type="button" size="sm" onClick={markPaid}>
+                                    Tandai Gaji Dibayar
+                                </Button>
+                            </div>
+                        )}
+                        {canManagePayroll && !payrollPeriod && (
+                            <div className="text-[11px] text-muted-foreground">Pilih periode dalam 1 bulan</div>
+                        )}
+                    </div>
+                );
+            },
+            enableSorting: false,
+        };
+
+        if (!canSendSalaryRecap) return [...rekapKaryawanColumns, attendanceColumn, payrollColumn];
         return [
             ...rekapKaryawanColumns,
+            attendanceColumn,
+            payrollColumn,
             {
                 id: 'wa',
                 header: () => <div className="text-center">Rekap WA</div>,
@@ -204,7 +323,7 @@ export default function ReportPage({
                 enableSorting: false,
             },
         ];
-    }, [canSendSalaryRecap]);
+    }, [canSendSalaryRecap, canManagePayroll, payrollPeriod]);
 
     const handleFilter = (e: FormEvent) => {
         e.preventDefault();
@@ -307,6 +426,9 @@ export default function ReportPage({
                     <div className="rounded-xl border bg-card p-4">
                         <p className="text-xs text-muted-foreground">Total HPP (Cost Bahan)</p>
                         <p className="text-lg font-semibold">{formatRupiah(totalHpp)}</p>
+                        <p className="text-[11px] text-muted-foreground">Bar: {formatRupiah(totalHppBar)}</p>
+                        <p className="text-[11px] text-muted-foreground">Kitchen: {formatRupiah(totalHppKitchen)}</p>
+                        <p className="text-[11px] text-muted-foreground">Lainnya: {formatRupiah(totalHppUnknown)}</p>
                     </div>
                     <div className="rounded-xl border bg-card p-4">
                         <p className="text-xs text-muted-foreground">Biaya Waste</p>
@@ -329,14 +451,78 @@ export default function ReportPage({
                         <p className="text-[11px] text-muted-foreground">Omset - HPP - Operasional - Gaji - Waste - Fee MDR</p>
                     </div>
                 </div>
+                {bep && (
+                    <div className="rounded-xl border bg-card p-4">
+                        <div className="mb-3">
+                            <h2 className="text-lg font-semibold">Analisis BEP (Break Even Point)</h2>
+                            <p className="text-xs text-muted-foreground">
+                                BEP = (Operasional bulanan + total gaji pokok) / (1 - rasio HPP - fee MDR - waste). Rasio memakai data
+                                periode laporan. Full shift/lembur belum dimasukkan ke biaya tetap.
+                            </p>
+                        </div>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">Biaya Tetap Bulanan</p>
+                                <p className="text-base font-semibold">{formatRupiah(bep.fixed_cost_monthly)}</p>
+                                <p className="text-[11px] text-muted-foreground">
+                                    Operasional {formatRupiah(bep.operational_monthly)} + Gaji Pokok {formatRupiah(bep.payroll_monthly)}
+                                </p>
+                            </div>
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">Rasio HPP Periode</p>
+                                <p className="text-base font-semibold">{(bep.hpp_rate * 100).toFixed(2)}%</p>
+                                <p className="text-[11px] text-muted-foreground">
+                                    Fee {(bep.fee_rate * 100).toFixed(2)}% • Waste {(bep.waste_rate * 100).toFixed(2)}%
+                                </p>
+                            </div>
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">Rasio Kontribusi</p>
+                                <p className="text-base font-semibold">{(bep.contribution_rate * 100).toFixed(2)}%</p>
+                            </div>
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">BEP Omset Bulanan</p>
+                                <p className="text-base font-semibold">
+                                    {bep.bep_monthly !== null ? formatRupiah(bep.bep_monthly) : '-'}
+                                </p>
+                            </div>
+                            <div className="rounded-lg border border-blue-300 bg-blue-50/60 p-3 dark:border-blue-800 dark:bg-blue-950/30">
+                                <p className="text-xs text-muted-foreground">Target Omset Harian</p>
+                                <p className="text-base font-bold text-blue-700 dark:text-blue-300">
+                                    {bep.bep_daily !== null ? formatRupiah(bep.bep_daily) : '-'}
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">Dibagi {bep.days_in_month} hari/bulan</p>
+                            </div>
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">Rata-rata Omset Harian</p>
+                                <p className="text-base font-semibold">{formatRupiah(bep.average_daily_omset)}</p>
+                                <p className="text-[11px] text-muted-foreground">{bep.report_days} hari periode laporan</p>
+                            </div>
+                            <div className="rounded-lg border bg-muted/30 p-3">
+                                <p className="text-xs text-muted-foreground">Status vs Target Harian</p>
+                                <p
+                                    className={`text-base font-semibold ${
+                                        bep.daily_gap !== null && bep.daily_gap >= 0 ? 'text-green-600' : 'text-red-600'
+                                    }`}
+                                >
+                                    {bep.daily_gap === null
+                                        ? '-'
+                                        : bep.daily_gap >= 0
+                                          ? `Di atas target +${formatRupiah(bep.daily_gap)}`
+                                          : `Kurang ${formatRupiah(Math.abs(bep.daily_gap))}`}
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                )}
                 <div className="rounded-xl border bg-muted/30 p-4 text-xs text-muted-foreground">
                     <p className="font-medium text-foreground">Cara baca angka:</p>
                     <ul className="mt-1 list-disc space-y-1 pl-5">
                         <li>
                             <b>Laba bersih (akrual)</b> = Omset - HPP - Operasional prorata - Beban gaji (absensi) - Waste - Fee
-                            MDR/Settlement. Pembelian stok tidak langsung dibebankan; HPP keluar saat bahan terjual/waste. Kasbon bukan beban
-                            tambahan. QRIS/Transfer baru masuk saldo rekening setelah di-settle; fee diakui saat settlement. Omset & HPP
-                            sudah dikurangi retur sebagian (retur restock mengembalikan HPP; non-restock HPP tetap).
+                            MDR/Settlement. Pembelian stok tidak langsung dibebankan; HPP keluar saat bahan terjual/waste. Menu/varian yang
+                            belum punya resep memakai estimasi HPP 35% dari harga jual. Kasbon bukan beban tambahan. QRIS/Transfer baru masuk
+                            saldo rekening setelah di-settle; fee diakui saat settlement. Omset & HPP sudah dikurangi retur sebagian (retur
+                            restock mengembalikan HPP; non-restock HPP tetap).
                         </li>
                         <li>
                             <b>Cash Out non-stok Operasional/Lainnya</b> hanya mengurangi kas dan tidak dikurangi lagi dari laba (dianggap realisasi
@@ -417,7 +603,8 @@ export default function ReportPage({
                             <h2 className="text-lg font-semibold">Laporan Omset Harian</h2>
                             <p className="text-xs text-muted-foreground">
                                 Rekap omset harian per hari operasional (berdasarkan waktu pembayaran/paid_at). Kolom Kitchen/Bar mengikuti Kelompok
-                                Laporan pada master Categories; kategori yang belum dikelompokkan masuk ke kolom Unknown.
+                                Laporan pada master Categories; kategori yang belum dikelompokkan masuk ke kolom Unknown. HPP juga dipecah per
+                                Bar, Kitchen, dan Lainnya.
                             </p>
                         </div>
                     </div>
@@ -433,6 +620,9 @@ export default function ReportPage({
                             <span className="text-sm font-semibold">Total Transfer: {formatRupiah(totalTransfer)}</span>
                             <span className="text-sm font-semibold">Total Cash: {formatRupiah(cashSalesTotal)}</span>
                             <span className="text-sm font-semibold">HPP / Cost Bahan: {formatRupiah(totalHpp)}</span>
+                            <span className="text-sm font-semibold">HPP Bar: {formatRupiah(totalHppBar)}</span>
+                            <span className="text-sm font-semibold">HPP Kitchen: {formatRupiah(totalHppKitchen)}</span>
+                            <span className="text-sm font-semibold">HPP Lainnya: {formatRupiah(totalHppUnknown)}</span>
                             <span className="text-sm font-semibold">Laba Kotor: {formatRupiah(totalLabaKotor)}</span>
                             <span className="text-sm font-semibold">Operasional: {formatRupiah(totalOperational)}</span>
                             <span className="text-sm font-semibold">Beban Gaji: {formatRupiah(totalGajiBeban)}</span>
@@ -518,7 +708,9 @@ export default function ReportPage({
                         <div>
                             <h2 className="text-lg font-semibold">Rekap Penjualan</h2>
                             <p className="text-xs text-muted-foreground">
-                                Rekap penjualan menu berdasarkan Kelompok Laporan kategori: Minuman/Bar dan Makanan/Kitchen.
+                                Rekap penjualan menu berdasarkan Kelompok Laporan kategori: Minuman/Bar dan Makanan/Kitchen. Total Penjualan,
+                                Total HPP, dan Laba Kotor di footer mengikuti Laporan Omset Harian: net setelah diskon, termasuk HPP redeem dan
+                                pengurangan HPP retur. Total Price per baris = harga menu setelah alokasi diskon transaksi.
                             </p>
                         </div>
                     </div>
@@ -553,7 +745,7 @@ export default function ReportPage({
                                     },
                                     {
                                         accessorKey: 'total_price',
-                                        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Price" />,
+                                        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Price (Net)" />,
                                         cell: ({ getValue }) => formatRupiah(getValue<number>()),
                                         enableSorting: true,
                                     },
@@ -563,19 +755,12 @@ export default function ReportPage({
                             />
                             <div className="mt-4 flex flex-row justify-end gap-6">
                                 <span className="text-sm font-semibold">
-                                    Total Penjualan:
-                                    {formatRupiah(transactions_drink.reduce((sum, record) => sum + record.total_price, 0))}
+                                    Total Penjualan (Net): {formatRupiah(totalBarOmset)}
                                 </span>
                                 <span className="text-sm font-semibold">
-                                    Total HPP:
-                                    {formatRupiah(hppOf(transactions_drink))}
+                                    Total HPP (termasuk redeem/retur): {formatRupiah(totalHppBar)}
                                 </span>
-                                <span className="text-sm font-semibold">
-                                    Laba Kotor:
-                                    {formatRupiah(
-                                        transactions_drink.reduce((sum, record) => sum + record.total_price, 0) - hppOf(transactions_drink),
-                                    )}
-                                </span>
+                                <span className="text-sm font-semibold">Laba Kotor: {formatRupiah(totalBarOmset - totalHppBar)}</span>
                             </div>
                         </div>
                         <div className="px-2 pt-2 pb-4 md:px-6 md:pb-6">
@@ -608,7 +793,7 @@ export default function ReportPage({
                                     },
                                     {
                                         accessorKey: 'total_price',
-                                        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Price" />,
+                                        header: ({ column }) => <DataTableColumnHeader column={column} title="Total Price (Net)" />,
                                         cell: ({ getValue }) => formatRupiah(getValue<number>()),
                                         enableSorting: true,
                                     },
@@ -618,17 +803,12 @@ export default function ReportPage({
                             />
                             <div className="mt-4 flex flex-row justify-end gap-6">
                                 <span className="text-sm font-semibold">
-                                    Total Penjualan:
-                                    {formatRupiah(transactions_food.reduce((sum, record) => sum + record.total_price, 0))}
+                                    Total Penjualan (Net): {formatRupiah(totalKitchenOmset)}
                                 </span>
                                 <span className="text-sm font-semibold">
-                                    Total HPP:
-                                    {formatRupiah(hppOf(transactions_food))}
+                                    Total HPP (termasuk redeem/retur): {formatRupiah(totalHppKitchen)}
                                 </span>
-                                <span className="text-sm font-semibold">
-                                    Laba Kotor:
-                                    {formatRupiah(transactions_food.reduce((sum, record) => sum + record.total_price, 0) - hppOf(transactions_food))}
-                                </span>
+                                <span className="text-sm font-semibold">Laba Kotor: {formatRupiah(totalKitchenOmset - totalHppKitchen)}</span>
                             </div>
                         </div>
                     </div>
@@ -755,6 +935,57 @@ export default function ReportPage({
                     </div>
                 </div>
             </div>
+
+            <Dialog open={!!attendanceEmployee} onOpenChange={(open) => !open && setAttendanceEmployee(null)}>
+                <DialogContent className="sm:max-w-[640px]">
+                    <DialogHeader>
+                        <DialogTitle>Detail Absensi - {attendanceEmployee?.name ?? '-'}</DialogTitle>
+                    </DialogHeader>
+                    <div className="space-y-3">
+                        <div className="flex flex-wrap gap-4 text-sm text-muted-foreground">
+                            <span>Hadir: {attendanceEmployee?.hadir ?? 0} hari</span>
+                            <span>Full Shift: {attendanceEmployee?.full_time ?? 0}</span>
+                            <span>Gaji Pokok: {formatRupiah(Number(attendanceEmployee?.base_gaji ?? 0))}</span>
+                        </div>
+                        {(() => {
+                            const rows = [...(attendanceEmployee?.data_absensi ?? [])].sort((a, b) =>
+                                String(b.tanggal).localeCompare(String(a.tanggal)),
+                            );
+                            if (rows.length === 0) {
+                                return <p className="py-4 text-sm text-muted-foreground">Belum ada data absensi periode ini.</p>;
+                            }
+                            return (
+                                <div className="max-h-[420px] overflow-auto rounded-lg border">
+                                    <table className="w-full text-sm">
+                                        <thead className="sticky top-0 bg-muted text-left">
+                                            <tr>
+                                                <th className="px-3 py-2">Tanggal</th>
+                                                <th className="px-3 py-2">Shift</th>
+                                                <th className="px-3 py-2">Masuk</th>
+                                                <th className="px-3 py-2">Keluar</th>
+                                                <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2">Keterangan</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {rows.map((attendance) => (
+                                                <tr key={attendance.id} className="border-t">
+                                                    <td className="px-3 py-2">{attendance.tanggal}</td>
+                                                    <td className="px-3 py-2">{attendance.shift || '-'}</td>
+                                                    <td className="px-3 py-2">{attendance.jam_masuk ? String(attendance.jam_masuk).slice(0, 8) : '-'}</td>
+                                                    <td className="px-3 py-2">{attendance.jam_keluar ? String(attendance.jam_keluar).slice(0, 8) : '-'}</td>
+                                                    <td className="px-3 py-2">{attendance.status || '-'}</td>
+                                                    <td className="px-3 py-2">{attendance.keterangan || '-'}</td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            );
+                        })()}
+                    </div>
+                </DialogContent>
+            </Dialog>
         </AppLayout>
     );
 }

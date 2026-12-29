@@ -61,6 +61,17 @@ class CashOutController extends Controller
     {
         $query = CashOut::orderByDesc('tanggal')->orderByDesc('id');
 
+        if ($request->query('session') === 'active') {
+            $active = $this->drawers->active();
+            if (!$active) {
+                return response()->json([
+                    'message' => 'Cash outs retrieved successfully',
+                    'data' => [],
+                ]);
+            }
+            $query->whereBetween('created_at', [$active->created_at, now()]);
+        }
+
         if ($request->filled('tanggal')) {
             $query->whereDate('tanggal', $request->input('tanggal'));
         }

@@ -183,7 +183,9 @@ it('handles partial return with restock, cash refund, report adjustment, and rej
                 return $row !== null
                     && abs((float) $row['omset'] - 20000.0) < 0.01
                     && abs((float) $row['return_amount'] - 20000.0) < 0.01
-                    && abs((float) $row['cost_bahan'] - 10500.0) < 0.01;
+                    && abs((float) $row['bar'] - 20000.0) < 0.01
+                    && abs((float) $row['cost_bahan'] - 10500.0) < 0.01
+                    && abs((float) $row['cost_bahan_bar'] - 10500.0) < 0.01;
             })
         );
 });
@@ -223,7 +225,9 @@ it('returns remaining item without restock via Transfer and reduces bank balance
                 // HPP tidak dibalikkan karena barang tidak kembali ke stok.
                 return $row !== null
                     && abs((float) $row['omset'] - 20000.0) < 0.01
-                    && abs((float) $row['cost_bahan'] - 21000.0) < 0.01;
+                    && abs((float) $row['bar'] - 20000.0) < 0.01
+                    && abs((float) $row['cost_bahan'] - 21000.0) < 0.01
+                    && abs((float) $row['cost_bahan_bar'] - 21000.0) < 0.01;
             })
         );
 });

@@ -61,6 +61,7 @@ class TransactionController extends Controller
             'items.*.options' => 'nullable|array',
             'items.*.options.*.variant_id' => 'required|exists:variants,id',
             'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+            'items.*.note' => 'nullable|string|max:500',
         ]);
 
         try {
@@ -98,6 +99,7 @@ class TransactionController extends Controller
             'items.*.options' => 'nullable|array',
             'items.*.options.*.variant_id' => 'required|exists:variants,id',
             'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+            'items.*.note' => 'nullable|string|max:500',
         ]);
 
         try {
@@ -137,6 +139,7 @@ class TransactionController extends Controller
             'items' => $transaction->details->map(fn ($detail) => [
                 'menu_id' => $detail->menu_id,
                 'quantity' => $detail->quantity,
+                'note' => $detail->note,
                 'variants' => $detail->variants->map(fn ($variant) => [
                     'variant_id' => $variant->variant_id,
                     'variant_option_id' => $variant->variant_options_id,
@@ -167,6 +170,7 @@ class TransactionController extends Controller
             'items.*.options' => 'nullable|array',
             'items.*.options.*.variant_id' => 'required|exists:variants,id',
             'items.*.options.*.variant_option_id' => 'required|exists:variant_options,id',
+            'items.*.note' => 'nullable|string|max:500',
         ]);
 
         try {
@@ -272,6 +276,8 @@ class TransactionController extends Controller
             $order[] = [
                 'menu' => $detail->menu->name,
                 'category' => $detail->menu->category->id,
+                'category_type' => $detail->menu->category->type ?? null,
+                'note' => $detail->note,
                 'quantity' => $detail->quantity,
                 'base_price' => $basePrice,
                 'variant_price' => $variantPrice,

@@ -120,11 +120,24 @@ it('uses employee source choice: Cash reduces drawer, Transfer becomes Debit cas
         ->assertRedirect();
 
     $cashbon = Cashbon::firstOrFail();
-    expect($cashbon->source)->toBe('Transfer');
+    expect($cashbon->source)->toBe('Transfer')
+        ->and($cashbon->bank_account_id)->toBeNull();
 
+    // Admin wajib memilih rekening sumber aktif saat approval Transfer.
     $this->actingAs($admin)
         ->patch("/cashbon/{$cashbon->id}/status", ['status' => 'Disetujui'])
+        ->assertSessionHas('error');
+    expect($cashbon->fresh()->status)->toBe('Diajukan')
+        ->and(CashOut::where('cashbon_id', $cashbon->id)->exists())->toBeFalse();
+
+    $this->actingAs($admin)
+        ->patch("/cashbon/{$cashbon->id}/status", [
+            'status' => 'Disetujui',
+            'bank_account_id' => $bank->id,
+        ])
         ->assertRedirect();
+
+    expect((int) $cashbon->fresh()->bank_account_id)->toBe($bank->id);
 
     $cashOut = CashOut::where('cashbon_id', $cashbon->id)->firstOrFail();
     expect($cashOut->source)->toBe('Debit')

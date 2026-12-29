@@ -275,4 +275,23 @@ export type EmployeeReport = {
     full_time: number;
     gaji_bersih: number;
     wa_recap_message?: string;
+    data_absensi?: {
+        id: number;
+        tanggal: string;
+        shift?: string | null;
+        jam_masuk?: string | null;
+        jam_keluar?: string | null;
+        status?: string | null;
+        keterangan?: string | null;
+    }[];
+    payroll_payment?: {
+        id: number;
+        period: string;
+        total_gaji: number;
+        total_cashbon: number;
+        take_home: number;
+        paid_at?: string | null;
+        paid_by?: string | null;
+        note?: string | null;
+    } | null;
 };
