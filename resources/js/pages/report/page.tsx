@@ -946,6 +946,11 @@ export default function ReportPage({
                             <span>Hadir: {attendanceEmployee?.hadir ?? 0} hari</span>
                             <span>Full Shift: {attendanceEmployee?.full_time ?? 0}</span>
                             <span>Gaji Pokok: {formatRupiah(Number(attendanceEmployee?.base_gaji ?? 0))}</span>
+                            <span>Total Beban Gaji: {formatRupiah(Number(attendanceEmployee?.total_gaji ?? 0))}</span>
+                            <span>Kasbon: {formatRupiah(Number(attendanceEmployee?.total_cashbon ?? 0))}</span>
+                            <span className="font-semibold text-foreground">
+                                Take Home Pay: {formatRupiah(Number(attendanceEmployee?.gaji_bersih ?? 0))}
+                            </span>
                         </div>
                         {(() => {
                             const rows = [...(attendanceEmployee?.data_absensi ?? [])].sort((a, b) =>
@@ -964,6 +969,7 @@ export default function ReportPage({
                                                 <th className="px-3 py-2">Masuk</th>
                                                 <th className="px-3 py-2">Keluar</th>
                                                 <th className="px-3 py-2">Status</th>
+                                                <th className="px-3 py-2 text-right">Take Home Pay</th>
                                                 <th className="px-3 py-2">Keterangan</th>
                                             </tr>
                                         </thead>
@@ -975,6 +981,12 @@ export default function ReportPage({
                                                     <td className="px-3 py-2">{attendance.jam_masuk ? String(attendance.jam_masuk).slice(0, 8) : '-'}</td>
                                                     <td className="px-3 py-2">{attendance.jam_keluar ? String(attendance.jam_keluar).slice(0, 8) : '-'}</td>
                                                     <td className="px-3 py-2">{attendance.status || '-'}</td>
+                                                    <td className="px-3 py-2 text-right">
+                                                        {formatRupiah(
+                                                            (Number(attendanceEmployee?.base_gaji ?? 0) / 26) *
+                                                                (attendance.shift === 'Full Time' ? 2 : 1),
+                                                        )}
+                                                    </td>
                                                     <td className="px-3 py-2">{attendance.keterangan || '-'}</td>
                                                 </tr>
                                             ))}
