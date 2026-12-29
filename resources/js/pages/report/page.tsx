@@ -937,7 +937,7 @@ export default function ReportPage({
             </div>
 
             <Dialog open={!!attendanceEmployee} onOpenChange={(open) => !open && setAttendanceEmployee(null)}>
-                <DialogContent className="sm:max-w-[640px]">
+                <DialogContent className="w-[95vw] sm:max-w-[960px]">
                     <DialogHeader>
                         <DialogTitle>Detail Absensi - {attendanceEmployee?.name ?? '-'}</DialogTitle>
                     </DialogHeader>
@@ -961,27 +961,27 @@ export default function ReportPage({
                             }
                             return (
                                 <div className="max-h-[420px] overflow-auto rounded-lg border">
-                                    <table className="w-full text-sm">
+                                    <table className="w-full min-w-[780px] text-sm">
                                         <thead className="sticky top-0 bg-muted text-left">
                                             <tr>
-                                                <th className="px-3 py-2">Tanggal</th>
-                                                <th className="px-3 py-2">Shift</th>
-                                                <th className="px-3 py-2">Masuk</th>
-                                                <th className="px-3 py-2">Keluar</th>
-                                                <th className="px-3 py-2">Status</th>
-                                                <th className="px-3 py-2 text-right">Take Home Pay</th>
-                                                <th className="px-3 py-2">Keterangan</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Tanggal</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Shift</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Masuk</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Keluar</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Status</th>
+                                                <th className="whitespace-nowrap px-3 py-2 text-right">Take Home Pay</th>
+                                                <th className="whitespace-nowrap px-3 py-2">Keterangan</th>
                                             </tr>
                                         </thead>
                                         <tbody>
                                             {rows.map((attendance) => (
                                                 <tr key={attendance.id} className="border-t">
-                                                    <td className="px-3 py-2">{attendance.tanggal}</td>
-                                                    <td className="px-3 py-2">{attendance.shift || '-'}</td>
-                                                    <td className="px-3 py-2">{attendance.jam_masuk ? String(attendance.jam_masuk).slice(0, 8) : '-'}</td>
-                                                    <td className="px-3 py-2">{attendance.jam_keluar ? String(attendance.jam_keluar).slice(0, 8) : '-'}</td>
-                                                    <td className="px-3 py-2">{attendance.status || '-'}</td>
-                                                    <td className="px-3 py-2 text-right">
+                                                    <td className="whitespace-nowrap px-3 py-2">{attendance.tanggal}</td>
+                                                    <td className="whitespace-nowrap px-3 py-2">{attendance.shift || '-'}</td>
+                                                    <td className="whitespace-nowrap px-3 py-2">{attendance.jam_masuk ? String(attendance.jam_masuk).slice(0, 8) : '-'}</td>
+                                                    <td className="whitespace-nowrap px-3 py-2">{attendance.jam_keluar ? String(attendance.jam_keluar).slice(0, 8) : '-'}</td>
+                                                    <td className="whitespace-nowrap px-3 py-2">{attendance.status || '-'}</td>
+                                                    <td className="whitespace-nowrap px-3 py-2 text-right">
                                                         {formatRupiah(
                                                             (Number(attendanceEmployee?.base_gaji ?? 0) / 26) *
                                                                 (attendance.shift === 'Full Time' ? 2 : 1),
