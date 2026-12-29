@@ -135,6 +135,28 @@ class WahaClient
         }
     }
 
+    public function sendText(string $chatId, string $text): array
+    {
+        try {
+            $response = Http::withHeaders($this->headers())
+                ->acceptJson()
+                ->timeout(5)
+                ->post($this->baseUrl() . '/api/sendText', [
+                    'session' => $this->sessionName(),
+                    'chatId' => $chatId,
+                    'text' => $text,
+                ]);
+
+            if (!$response->successful()) {
+                return ['ok' => false, 'error' => 'WAHA HTTP ' . $response->status()];
+            }
+
+            return ['ok' => true];
+        } catch (\Throwable $e) {
+            return ['ok' => false, 'error' => $e->getMessage()];
+        }
+    }
+
     private function payload(string $status, string $session, ?string $error = null, $me = null): array
     {
         return [
