@@ -3,6 +3,7 @@
 namespace App\Console\Commands;
 
 use App\Models\BahanBaku;
+use App\Support\NotificationSettings;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -29,10 +30,7 @@ class CheckBahanBaku extends Command
      */
     public function handle()
     {
-        $chatIds = array_values(array_filter(array_map(
-            'trim',
-            explode(',', (string) config('services.waha.chat_id'))
-        )));
+        $chatIds = NotificationSettings::chatIds(NotificationSettings::STOCK);
 
         if (empty($chatIds)) {
             $this->warn('WAHA_CHAT_ID belum diatur.');

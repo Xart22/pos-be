@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Setting;
 use App\Services\WahaClient;
+use App\Support\NotificationSettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Inertia\Inertia;
@@ -18,7 +20,37 @@ class WhatsAppController extends Controller
         return Inertia::render('settings/whatsapp/page', [
             'session' => $this->waha->sessionName(),
             'initialStatus' => $this->waha->status(),
+            'notificationNumbers' => [
+                'stock_numbers' => implode(',', NotificationSettings::chatIds(NotificationSettings::STOCK)),
+                'shift_numbers' => implode(',', NotificationSettings::chatIds(NotificationSettings::SHIFT)),
+                'cashbon_numbers' => implode(',', NotificationSettings::chatIds(NotificationSettings::CASHBON)),
+            ],
         ]);
+    }
+
+    public function updateNotifications(Request $request)
+    {
+        $this->ensureAdmin();
+
+        $validated = $request->validate([
+            'stock_numbers' => 'nullable|string|max:2000',
+            'shift_numbers' => 'nullable|string|max:2000',
+            'cashbon_numbers' => 'nullable|string|max:2000',
+        ]);
+
+        $map = [
+            'stock_numbers' => NotificationSettings::STOCK,
+            'shift_numbers' => NotificationSettings::SHIFT,
+            'cashbon_numbers' => NotificationSettings::CASHBON,
+        ];
+        foreach ($map as $field => $settingName) {
+            Setting::updateOrCreate(
+                ['name' => $settingName],
+                ['value' => NotificationSettings::normalize((string) ($validated[$field] ?? ''))]
+            );
+        }
+
+        return back()->with('success', 'Nomor notifikasi WhatsApp disimpan.');
     }
 
     public function status()

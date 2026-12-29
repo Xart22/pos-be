@@ -6,7 +6,9 @@ use App\Models\BankAccount;
 use App\Models\Cashbon;
 use App\Models\CashDrawer;
 use App\Services\PeriodClosingService;
+use App\Services\WhatsAppNotifier;
 use App\Support\BusinessDay;
+use App\Support\NotificationSettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +17,10 @@ use Inertia\Inertia;
 
 class CashbonController extends Controller
 {
-    public function __construct(private PeriodClosingService $periods) {}
+    public function __construct(
+        private PeriodClosingService $periods,
+        private WhatsAppNotifier $notifier,
+    ) {}
 
     public function index()
     {
@@ -45,7 +50,7 @@ class CashbonController extends Controller
         $this->periods->assertOpen($tanggal, 'tanggal');
 
         // Pegawai cukup memilih Cash/Transfer. Rekening sumber dipilih admin saat approval.
-        Cashbon::create([
+        $cashbon = Cashbon::create([
             'user_id' => Auth::id(),
             'jumlah' => $validated['amount'],
             'source' => $validated['source'],
@@ -54,6 +59,7 @@ class CashbonController extends Controller
             'tanggal' => $tanggal,
             'keterangan' => $validated['keterangan'] ?? null,
         ]);
+        $this->notifyNewRequest($cashbon);
 
         return back()->with('success', 'Pengajuan kasbon berhasil dikirim.');
     }
@@ -106,6 +112,55 @@ class CashbonController extends Controller
             return back()->with('error', collect($th->errors())->flatten()->first());
         }
 
+        $this->notifyEmployeeStatus($cashbon->fresh('user'));
+
         return back()->with('success', 'Status kasbon berhasil diperbarui.');
+    }
+
+    private function notifyNewRequest(Cashbon $cashbon): void
+    {
+        try {
+            $user = $cashbon->user;
+            $lines = [
+                '*PENGAJUAN KASBON BARU*',
+                'Nama: ' . ($user?->name ?? '-'),
+                'NIP: ' . ($user?->nip ?? '-'),
+                'Jumlah: Rp ' . number_format((float) $cashbon->jumlah, 0, ',', '.'),
+                'Diterima: ' . ($cashbon->source ?? 'Cash'),
+                'Tanggal: ' . $cashbon->tanggal,
+            ];
+            if (!empty($cashbon->keterangan)) {
+                $lines[] = 'Keterangan: ' . $cashbon->keterangan;
+            }
+            $this->notifier->sendToSetting(NotificationSettings::CASHBON, implode("\n", $lines));
+        } catch (\Throwable $th) {
+            \Illuminate\Support\Facades\Log::warning('Gagal kirim notif pengajuan kasbon: ' . $th->getMessage());
+        }
+    }
+
+    private function notifyEmployeeStatus(Cashbon $cashbon): void
+    {
+        try {
+            $user = $cashbon->user;
+            $chatId = NotificationSettings::chatIdForPhone($user?->phone);
+            if (!$chatId) {
+                return;
+            }
+            $lines = [
+                '*STATUS KASBON*',
+                'Halo ' . ($user?->name ?? 'Pegawai') . ',',
+                'Pengajuan kasbon Rp ' . number_format((float) $cashbon->jumlah, 0, ',', '.') . ' tanggal ' . $cashbon->tanggal,
+                'Status: ' . $cashbon->status,
+            ];
+            if (!empty($cashbon->keterangan)) {
+                $lines[] = 'Catatan: ' . $cashbon->keterangan;
+            }
+            $lines[] = $cashbon->status === 'Disetujui'
+                ? 'Kasbon sudah disetujui.'
+                : 'Kasbon ditolak.';
+            $this->notifier->sendToChatIds([$chatId], implode("\n", $lines));
+        } catch (\Throwable $th) {
+            \Illuminate\Support\Facades\Log::warning('Gagal kirim notif status kasbon: ' . $th->getMessage());
+        }
     }
 }

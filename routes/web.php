@@ -215,6 +215,8 @@ Route::middleware(['auth', 'verified',])->group(function () {
         ->name('whatsapp.start');
     Route::post('/settings/whatsapp/logout', [WhatsAppController::class, 'logout'])
         ->name('whatsapp.logout');
+    Route::post('/settings/whatsapp/notifications', [WhatsAppController::class, 'updateNotifications'])
+        ->name('whatsapp.notifications.update');
 
     Route::get('/period-closings', [PeriodClosingController::class, 'index'])
         ->name('period-closings.index');

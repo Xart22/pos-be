@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Models\CashDrawer;
 use App\Services\ActivityLogger;
 use App\Services\CashDrawerService;
+use App\Services\WhatsAppNotifier;
 use App\Support\BusinessDay;
+use App\Support\NotificationSettings;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
@@ -139,7 +141,7 @@ class AuthController extends Controller
         ]);
     }
 
-    public function closeOpenCashDrawer(Request $request, CashDrawerService $drawers)
+    public function closeOpenCashDrawer(Request $request, CashDrawerService $drawers, WhatsAppNotifier $notifier)
     {
         $validated = $request->validate([
             'closing_balance' => 'required|numeric|min:0',
@@ -153,6 +155,7 @@ class AuthController extends Controller
         }
 
         [$cashDrawer, $breakdown] = $drawers->close((float) $validated['closing_balance']);
+        $this->sendDrawerRecap($cashDrawer, $breakdown, $notifier);
 
         return response()->json([
             'message' => 'Cash drawer closed successfully',
@@ -160,6 +163,39 @@ class AuthController extends Controller
             'cash_drawer' => $this->drawerPayload($cashDrawer),
             'breakdown' => $breakdown,
         ]);
+    }
+
+    private function sendDrawerRecap(CashDrawer $drawer, array $breakdown, WhatsAppNotifier $notifier): void
+    {
+        try {
+            $diff = (float) ($breakdown['difference'] ?? 0);
+            $diffLabel = abs($diff) < 0.01 ? 'Sesuai' : ($diff > 0 ? 'LEBIH' : 'KURANG');
+            $diffText = abs($diff) < 0.01
+                ? 'Rp 0'
+                : ($diff < 0 ? '-' : '+') . 'Rp ' . number_format(abs($diff), 0, ',', '.');
+            $lines = [
+                '*REKAP TUTUP SHIFT*',
+                'Tanggal operasional: ' . $drawer->business_date,
+                'Dibuka: ' . $drawer->created_at?->format('d/m/Y H:i'),
+                'Ditutup: ' . $drawer->closed_at?->format('d/m/Y H:i'),
+                'Omset: ' . $this->formatRupiah($breakdown['total_sales'] ?? 0),
+                'Cash: ' . $this->formatRupiah($breakdown['cash_sales'] ?? 0),
+                'QRIS: ' . $this->formatRupiah($breakdown['qris_sales'] ?? 0),
+                'Transfer: ' . $this->formatRupiah($breakdown['transfer_sales'] ?? 0),
+                'Cash Out Cash: ' . $this->formatRupiah($breakdown['cash_out_cash'] ?? 0),
+                'Expected: ' . $this->formatRupiah($breakdown['expected_balance'] ?? 0),
+                'Closing: ' . $this->formatRupiah($breakdown['closing_balance'] ?? 0),
+                'Selisih: ' . $diffText . ' (' . $diffLabel . ')',
+            ];
+            $notifier->sendToSetting(NotificationSettings::SHIFT, implode("\n", $lines));
+        } catch (\Throwable $th) {
+            \Illuminate\Support\Facades\Log::warning('Gagal kirim rekap tutup shift: ' . $th->getMessage());
+        }
+    }
+
+    private function formatRupiah($value): string
+    {
+        return 'Rp ' . number_format((float) $value, 0, ',', '.');
     }
 
     private function drawerPayload(CashDrawer $drawer): array

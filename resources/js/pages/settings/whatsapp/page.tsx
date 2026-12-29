@@ -1,7 +1,7 @@
 import { Button } from '@/components/ui/button';
 import AppLayout from '@/layouts/app-layout';
 import { BreadcrumbItem } from '@/types';
-import { Head, router } from '@inertiajs/react';
+import { Head, router, useForm } from '@inertiajs/react';
 import { useCallback, useEffect, useState } from 'react';
 
 type WahaStatus = {
@@ -15,6 +15,11 @@ type WahaStatus = {
 type Props = {
     session: string;
     initialStatus: WahaStatus;
+    notificationNumbers: {
+        stock_numbers: string;
+        shift_numbers: string;
+        cashbon_numbers: string;
+    };
 };
 
 const breadcrumbs: BreadcrumbItem[] = [{ title: 'WhatsApp', href: '/settings/whatsapp' }];
@@ -44,8 +49,13 @@ const statusColor = (status: string) => {
     return 'bg-red-100 text-red-800';
 };
 
-export default function WhatsAppPage({ session, initialStatus }: Props) {
+export default function WhatsAppPage({ session, initialStatus, notificationNumbers }: Props) {
     const [status, setStatus] = useState<WahaStatus>(initialStatus);
+    const notificationForm = useForm({
+        stock_numbers: notificationNumbers.stock_numbers,
+        shift_numbers: notificationNumbers.shift_numbers,
+        cashbon_numbers: notificationNumbers.cashbon_numbers,
+    });
     const [qrTick, setQrTick] = useState(Date.now());
     const [qrError, setQrError] = useState(false);
     const [processing, setProcessing] = useState(false);
@@ -115,6 +125,11 @@ export default function WhatsAppPage({ session, initialStatus }: Props) {
         );
     };
 
+    const saveNotificationNumbers = (e: React.FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        notificationForm.post('/settings/whatsapp/notifications', { preserveScroll: true });
+    };
+
     return (
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head title="WhatsApp" />
@@ -167,6 +182,56 @@ export default function WhatsAppPage({ session, initialStatus }: Props) {
                             </Button>
                         )}
                     </div>
+                </div>
+
+                <div className="rounded-xl border bg-card p-5">
+                    <h2 className="text-base font-semibold">Nomor Tujuan Notifikasi WhatsApp</h2>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                        Pisahkan beberapa nomor dengan koma. Format boleh <code>08...</code>, <code>628...</code>, atau{' '}
+                        <code>628...@c.us</code>. Nomor karyawan untuk status kasbon diambil dari menu Users.
+                    </p>
+                    <form onSubmit={saveNotificationNumbers} className="mt-4 space-y-3">
+                        <div className="grid gap-3 md:grid-cols-3">
+                            <div>
+                                <label className="mb-1 block text-sm font-medium">Notif Stok Bahan Baku</label>
+                                <input
+                                    type="text"
+                                    className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                                    value={notificationForm.data.stock_numbers}
+                                    onChange={(e) => notificationForm.setData('stock_numbers', e.target.value)}
+                                    placeholder="0822..., 0812..."
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-sm font-medium">Notif Rekap Tutup Shift</label>
+                                <input
+                                    type="text"
+                                    className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                                    value={notificationForm.data.shift_numbers}
+                                    onChange={(e) => notificationForm.setData('shift_numbers', e.target.value)}
+                                    placeholder="0822..."
+                                />
+                            </div>
+                            <div>
+                                <label className="mb-1 block text-sm font-medium">Notif Pengajuan Kasbon</label>
+                                <input
+                                    type="text"
+                                    className="h-9 w-full rounded-md border bg-transparent px-3 text-sm"
+                                    value={notificationForm.data.cashbon_numbers}
+                                    onChange={(e) => notificationForm.setData('cashbon_numbers', e.target.value)}
+                                    placeholder="0822..."
+                                />
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-3">
+                            <Button type="submit" disabled={notificationForm.processing}>
+                                {notificationForm.processing ? 'Menyimpan...' : 'Simpan Nomor'}
+                            </Button>
+                            {notificationForm.recentlySuccessful && (
+                                <span className="text-sm text-green-600">Nomor notifikasi tersimpan.</span>
+                            )}
+                        </div>
+                    </form>
                 </div>
 
                 {status.status === 'SCAN_QR_CODE' && (
