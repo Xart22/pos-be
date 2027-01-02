@@ -4,7 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\BankAccount;
 use App\Models\BankMutation;
+use App\Models\PaymentSettlement;
+use App\Models\Transaction;
 use App\Services\BankService;
+use App\Support\BusinessDay;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
@@ -97,17 +100,37 @@ class BankAccountController extends Controller
         $validated = $request->validate([
             'start_date' => 'nullable|date',
         ]);
-        $startDate = Carbon::parse($validated['start_date'] ?? now()->startOfMonth())->toDateString();
+        $periodStart = Carbon::parse($validated['start_date'] ?? now()->startOfMonth())->startOfMonth();
+        $startDate = $periodStart->toDateString();
+        $periodEnd = $periodStart->copy()->endOfMonth()->toDateString();
+        [$rangeStart, $rangeEnd] = BusinessDay::rangeFor($startDate, $periodEnd);
 
-        $credit = (int) BankMutation::where('bank_account_id', $bankAccount->id)
+        // Penjualan non-tunai bulan ini (cash tidak masuk rekening).
+        $nonCashSales = (float) Transaction::excludeCanceled()
+            ->paidBetween($rangeStart, $rangeEnd)
+            ->whereIn('payment_method', ['QRIS', 'TRANSFER'])
+            ->sum('total_price');
+        $fees = (float) PaymentSettlement::whereDate('tanggal', '>=', $startDate)
+            ->whereDate('tanggal', '<=', $periodEnd)
+            ->sum('fee_amount');
+
+        // Mutasi credit non-settlement (mis. bunga/koreksi manual) tetap dihitung.
+        $otherCredits = (int) BankMutation::where('bank_account_id', $bankAccount->id)
             ->whereDate('tanggal', '>=', $startDate)
+            ->whereDate('tanggal', '<=', $periodEnd)
             ->where('type', 'credit')
+            ->where(function ($query) {
+                $query->whereNull('reference_type')
+                    ->orWhere('reference_type', '!=', PaymentSettlement::class);
+            })
             ->sum('amount');
         $debit = (int) BankMutation::where('bank_account_id', $bankAccount->id)
             ->whereDate('tanggal', '>=', $startDate)
+            ->whereDate('tanggal', '<=', $periodEnd)
             ->where('type', 'debit')
             ->sum('amount');
-        $net = $credit - $debit;
+
+        $net = (int) round($nonCashSales - $fees + $otherCredits - $debit);
 
         DB::transaction(function () use ($bankAccount, $startDate, $net) {
             $bankAccount->update([

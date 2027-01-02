@@ -249,7 +249,13 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
                 </div>
 
                 <div className="rounded-xl border p-4">
-                    <h2 className="mb-3 text-base font-semibold">Mutasi Terakhir</h2>
+                    <h2 className="mb-1 text-base font-semibold">Mutasi Terakhir</h2>
+                    {accounts.some((account) => account.balance_start_date) && (
+                        <p className="mb-3 text-xs text-muted-foreground">
+                            Mutasi lama tetap tampil sebagai riwayat. Saldo dihitung dari penjualan non-tunai bulan berjalan dikurangi
+                            pengeluaran rekening bulan berjalan; settlement lintas bulan tidak dihitung penuh.
+                        </p>
+                    )}
                     <DataTable columns={columns} data={mutations} enableSearching filterColumn={['bank_account', 'type', 'description', 'reference']} />
                 </div>
             </div>
