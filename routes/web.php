@@ -190,8 +190,6 @@ Route::middleware(['auth', 'verified',])->group(function () {
         ->name('bank-accounts.store');
     Route::post('/cash-flow/bank-accounts/{bankAccount}/mutations', [BankAccountController::class, 'storeMutation'])
         ->name('bank-accounts.mutations.store');
-    Route::post('/cash-flow/bank-accounts/{bankAccount}/reset-balance', [BankAccountController::class, 'resetBalance'])
-        ->name('bank-accounts.reset-balance');
 
     Route::get('/cash-flow/bank-imports', [BankImportController::class, 'index'])
         ->name('bank-imports.index');

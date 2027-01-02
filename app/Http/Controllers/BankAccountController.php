@@ -18,23 +18,109 @@ class BankAccountController extends Controller
 {
     public function __construct(private BankService $banks) {}
 
-    public function index()
+    public function index(Request $request)
     {
         $this->ensureAdmin();
 
+        $monthDate = now()->startOfMonth();
+        if ($request->filled('month')) {
+            try {
+                $monthDate = Carbon::createFromFormat('!Y-m', (string) $request->query('month'))->startOfMonth();
+            } catch (\Throwable) {
+                $monthDate = now()->startOfMonth();
+            }
+        }
+        $month = $monthDate->format('Y-m');
+        $startOfMonth = $monthDate->toDateString();
+        $endOfMonth = $monthDate->copy()->endOfMonth()->toDateString();
+        [$rangeStart, $rangeEnd] = BusinessDay::rangeFor($startOfMonth, $endOfMonth);
+
         $accounts = BankAccount::orderBy('name')->get();
-        $startDates = $accounts->whereNotNull('balance_start_date')
-            ->mapWithKeys(fn (BankAccount $account) => [$account->id => $account->balance_start_date->toDateString()]);
+        $allMutations = BankMutation::orderBy('tanggal')->orderBy('id')->get();
+
+        $accountSummaries = $accounts->map(function (BankAccount $account) use ($allMutations, $startOfMonth, $endOfMonth) {
+            $accountMutations = $allMutations->where('bank_account_id', $account->id);
+            $before = $accountMutations->filter(fn (BankMutation $m) => $m->tanggal < $startOfMonth);
+            $inMonth = $accountMutations->filter(fn (BankMutation $m) => $m->tanggal >= $startOfMonth && $m->tanggal <= $endOfMonth);
+
+            $opening = (int) $account->opening_balance
+                + (int) $before->where('type', 'credit')->sum('amount')
+                - (int) $before->where('type', 'debit')->sum('amount');
+            $credit = (int) $inMonth->where('type', 'credit')->sum('amount');
+            $debit = (int) $inMonth->where('type', 'debit')->sum('amount');
+
+            return [
+                'id' => $account->id,
+                'name' => $account->name,
+                'opening_balance' => $opening,
+                'credit' => $credit,
+                'debit' => $debit,
+                'ending_balance' => $opening + $credit - $debit,
+                'current_balance' => (int) $account->current_balance,
+            ];
+        })->values();
+
+        $totals = [
+            'opening_balance' => (int) $accountSummaries->sum('opening_balance'),
+            'credit' => (int) $accountSummaries->sum('credit'),
+            'debit' => (int) $accountSummaries->sum('debit'),
+            'ending_balance' => (int) $accountSummaries->sum('ending_balance'),
+        ];
+
+        $nonCashSales = (int) round((float) Transaction::excludeCanceled()
+            ->paidBetween($rangeStart, $rangeEnd)
+            ->whereIn('payment_method', ['QRIS', 'TRANSFER'])
+            ->sum('total_price'));
+
+        $accountNames = $accounts->pluck('name', 'id');
+        $rangeStartCarbon = Carbon::parse($rangeStart);
+        $rangeEndCarbon = Carbon::parse($rangeEnd);
+        $settlements = PaymentSettlement::whereDate('tanggal', '>=', $startOfMonth)
+            ->whereDate('tanggal', '<=', $endOfMonth)
+            ->orderBy('tanggal')
+            ->orderBy('id')
+            ->get()
+            ->map(function (PaymentSettlement $settlement) use ($rangeStartCarbon, $rangeEndCarbon, $accountNames) {
+                $items = DB::table('payment_settlement_items as psi')
+                    ->join('transactions as t', 't.id', '=', 'psi.transaction_id')
+                    ->where('psi.payment_settlement_id', $settlement->id)
+                    ->select('psi.amount', 't.paid_at', 't.created_at')
+                    ->get();
+
+                $previous = 0;
+                $current = 0;
+                $other = 0;
+                foreach ($items as $item) {
+                    $paid = Carbon::parse($item->paid_at ?? $item->created_at);
+                    if ($paid->lt($rangeStartCarbon)) {
+                        $previous += (int) $item->amount;
+                    } elseif ($paid->lte($rangeEndCarbon)) {
+                        $current += (int) $item->amount;
+                    } else {
+                        $other += (int) $item->amount;
+                    }
+                }
+
+                return [
+                    'id' => $settlement->id,
+                    'tanggal' => $settlement->tanggal,
+                    'bank_account' => $accountNames[$settlement->bank_account_id] ?? '-',
+                    'gross_amount' => (float) $settlement->gross_amount,
+                    'fee_amount' => (float) $settlement->fee_amount,
+                    'net_amount' => (float) $settlement->net_amount,
+                    'previous_sales_amount' => $previous,
+                    'current_sales_amount' => $current,
+                    'other_amount' => $other,
+                ];
+            })
+            ->values();
+
         $mutations = BankMutation::with('bankAccount:id,name')
+            ->whereDate('tanggal', '>=', $startOfMonth)
+            ->whereDate('tanggal', '<=', $endOfMonth)
             ->orderByDesc('tanggal')
             ->orderByDesc('id')
             ->get()
-            ->filter(function (BankMutation $mutation) use ($startDates) {
-                $startDate = $startDates->get($mutation->bank_account_id);
-                return !$startDate || $mutation->tanggal >= $startDate;
-            })
-            ->take(300)
-            ->values()
             ->map(fn (BankMutation $mutation) => [
                 'id' => $mutation->id,
                 'tanggal' => $mutation->tanggal,
@@ -50,6 +136,13 @@ class BankAccountController extends Controller
         return Inertia::render('cash-flow/bank-accounts/page', [
             'accounts' => $accounts,
             'mutations' => $mutations,
+            'month' => $month,
+            'cashflow' => [
+                'accounts' => $accountSummaries,
+                'totals' => $totals,
+                'non_cash_sales' => $nonCashSales,
+                'settlements' => $settlements,
+            ],
         ]);
     }
 
@@ -91,59 +184,6 @@ class BankAccountController extends Controller
         );
 
         return back()->with('success', 'Mutasi rekening berhasil disimpan.');
-    }
-
-    public function resetBalance(Request $request, BankAccount $bankAccount)
-    {
-        $this->ensureAdmin();
-
-        $validated = $request->validate([
-            'start_date' => 'nullable|date',
-        ]);
-        $periodStart = Carbon::parse($validated['start_date'] ?? now()->startOfMonth())->startOfMonth();
-        $startDate = $periodStart->toDateString();
-        $periodEnd = $periodStart->copy()->endOfMonth()->toDateString();
-        [$rangeStart, $rangeEnd] = BusinessDay::rangeFor($startDate, $periodEnd);
-
-        // Penjualan non-tunai bulan ini (cash tidak masuk rekening).
-        $nonCashSales = (float) Transaction::excludeCanceled()
-            ->paidBetween($rangeStart, $rangeEnd)
-            ->whereIn('payment_method', ['QRIS', 'TRANSFER'])
-            ->sum('total_price');
-        $fees = (float) PaymentSettlement::whereDate('tanggal', '>=', $startDate)
-            ->whereDate('tanggal', '<=', $periodEnd)
-            ->sum('fee_amount');
-
-        // Mutasi credit non-settlement (mis. bunga/koreksi manual) tetap dihitung.
-        $otherCredits = (int) BankMutation::where('bank_account_id', $bankAccount->id)
-            ->whereDate('tanggal', '>=', $startDate)
-            ->whereDate('tanggal', '<=', $periodEnd)
-            ->where('type', 'credit')
-            ->where(function ($query) {
-                $query->whereNull('reference_type')
-                    ->orWhere('reference_type', '!=', PaymentSettlement::class);
-            })
-            ->sum('amount');
-        $debit = (int) BankMutation::where('bank_account_id', $bankAccount->id)
-            ->whereDate('tanggal', '>=', $startDate)
-            ->whereDate('tanggal', '<=', $periodEnd)
-            ->where('type', 'debit')
-            ->sum('amount');
-
-        $net = (int) round($nonCashSales - $fees + $otherCredits - $debit);
-
-        DB::transaction(function () use ($bankAccount, $startDate, $net) {
-            $bankAccount->update([
-                'opening_balance' => 0,
-                'current_balance' => $net,
-                'balance_start_date' => $startDate,
-            ]);
-        });
-
-        return back()->with(
-            'success',
-            "Saldo {$bankAccount->name} direset mulai {$startDate}: Rp " . number_format($net, 0, ',', '.')
-        );
     }
 
     private function ensureAdmin(): void

@@ -49,11 +49,6 @@ class BankService
 
         return DB::transaction(function () use ($account, $type, $amount, $tanggal, $description, $reference, $userId) {
             $locked = BankAccount::whereKey($account->id)->lockForUpdate()->firstOrFail();
-            if ($locked->balance_start_date && $tanggal < $locked->balance_start_date->toDateString()) {
-                throw ValidationException::withMessages([
-                    'tanggal' => 'Tanggal mutasi sebelum saldo awal rekening (' . $locked->balance_start_date->toDateString() . ').',
-                ]);
-            }
             $delta = $type === 'credit' ? $amount : -$amount;
             $newBalance = (int) $locked->current_balance + $delta;
             if ($newBalance < 0) {

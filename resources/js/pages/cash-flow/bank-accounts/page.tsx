@@ -16,8 +16,29 @@ type BankAccount = {
     account_number?: string | null;
     opening_balance: number | string;
     current_balance: number | string;
-    balance_start_date?: string | null;
     is_active: boolean;
+};
+
+type CashflowAccount = {
+    id: number;
+    name: string;
+    opening_balance: number;
+    credit: number;
+    debit: number;
+    ending_balance: number;
+    current_balance: number;
+};
+
+type SettlementBreakdown = {
+    id: number;
+    tanggal: string;
+    bank_account: string;
+    gross_amount: number;
+    fee_amount: number;
+    net_amount: number;
+    previous_sales_amount: number;
+    current_sales_amount: number;
+    other_amount: number;
 };
 
 type Mutation = {
@@ -33,11 +54,23 @@ type Mutation = {
 type Props = {
     accounts: BankAccount[];
     mutations: Mutation[];
+    month: string;
+    cashflow: {
+        accounts: CashflowAccount[];
+        totals: {
+            opening_balance: number;
+            credit: number;
+            debit: number;
+            ending_balance: number;
+        };
+        non_cash_sales: number;
+        settlements: SettlementBreakdown[];
+    };
 };
 
 const breadcrumbs: BreadcrumbItem[] = [{ title: 'Rekening & Bank', href: '/cash-flow/bank-accounts' }];
 
-export default function BankAccountsPage({ accounts, mutations }: Props) {
+export default function BankAccountsPage({ accounts, mutations, month, cashflow }: Props) {
     const accountForm = useForm({ name: '', type: 'bank', account_number: '', opening_balance: '' });
     const mutationForm = useForm({ bank_account_id: '', tanggal: '', type: 'credit', amount: '', description: '' });
     const [showAccountForm, setShowAccountForm] = useState(accounts.length === 0);
@@ -48,17 +81,6 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
             preserveScroll: true,
             onSuccess: () => accountForm.reset(),
         });
-    };
-
-    const resetBalance = (account: BankAccount) => {
-        if (
-            !window.confirm(
-                `Reset saldo ${account.name} menjadi hanya transaksi bulan ini? Riwayat mutasi lama tetap tersimpan di database, tapi tidak dihitung di saldo dan disembunyikan dari daftar mutasi rekening ini.`,
-            )
-        ) {
-            return;
-        }
-        router.post(`/cash-flow/bank-accounts/${account.id}/reset-balance`, {}, { preserveScroll: true });
     };
 
     const submitMutation = (e: FormEvent) => {
@@ -109,12 +131,121 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
         <AppLayout breadcrumbs={breadcrumbs}>
             <Head title="Rekening & Bank" />
             <div className="flex flex-col gap-4 p-4">
-                <div>
-                    <h1 className="text-2xl font-bold">Rekening & Bank</h1>
-                    <p className="text-sm text-muted-foreground">
-                        Saldo rekening bank/QRIS/e-wallet. Settlement QRIS/Transfer menambah saldo (net setelah fee), Cash Out Debit
-                        mengurangi saldo rekening. Mutasi manual untuk koreksi/rekonsiliasi rekening.
-                    </p>
+                <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+                    <div>
+                        <h1 className="text-2xl font-bold">Rekening & Bank</h1>
+                        <p className="text-sm text-muted-foreground">
+                            Saldo aktual rekening + cashflow bulanan. Saldo rekening tidak di-reset; laporan bulanan dihitung dari saldo
+                            awal bulan + penerimaan - pengeluaran.
+                        </p>
+                    </div>
+                    <div>
+                        <label className="mb-1 block text-xs text-muted-foreground">Bulan Cashflow</label>
+                        <Input
+                            type="month"
+                            value={month}
+                            onChange={(e) => {
+                                if (e.target.value) {
+                                    router.get('/cash-flow/bank-accounts', { month: e.target.value }, { preserveScroll: true, preserveState: true });
+                                }
+                            }}
+                            className="w-[170px]"
+                        />
+                    </div>
+                </div>
+
+                <div className="rounded-xl border bg-card p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h2 className="text-base font-semibold">Cashflow Bulanan {month}</h2>
+                            <p className="text-xs text-muted-foreground">
+                                Saldo aktual rekening: {formatRupiah(Number(cashflow.accounts.reduce((sum, a) => sum + a.current_balance, 0)))}
+                            </p>
+                        </div>
+                    </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                        <div className="rounded-lg border bg-muted/30 p-3">
+                            <p className="text-xs text-muted-foreground">Saldo Awal Bulan</p>
+                            <p className="text-base font-semibold">{formatRupiah(cashflow.totals.opening_balance)}</p>
+                        </div>
+                        <div className="rounded-lg border bg-muted/30 p-3">
+                            <p className="text-xs text-muted-foreground">Penerimaan (Credit)</p>
+                            <p className="text-base font-semibold text-green-700">{formatRupiah(cashflow.totals.credit)}</p>
+                        </div>
+                        <div className="rounded-lg border bg-muted/30 p-3">
+                            <p className="text-xs text-muted-foreground">Pengeluaran (Debit)</p>
+                            <p className="text-base font-semibold text-red-600">{formatRupiah(cashflow.totals.debit)}</p>
+                        </div>
+                        <div className="rounded-lg border bg-muted/30 p-3">
+                            <p className="text-xs text-muted-foreground">Saldo Akhir Bulan</p>
+                            <p className="text-base font-bold">{formatRupiah(cashflow.totals.ending_balance)}</p>
+                        </div>
+                        <div className="rounded-lg border bg-muted/30 p-3">
+                            <p className="text-xs text-muted-foreground">Penjualan Non-Tunai (tgl transaksi)</p>
+                            <p className="text-base font-semibold">{formatRupiah(cashflow.non_cash_sales)}</p>
+                        </div>
+                    </div>
+
+                    <div className="mt-4 overflow-x-auto rounded-lg border">
+                        <table className="w-full min-w-[720px] text-sm">
+                            <thead className="bg-muted text-left">
+                                <tr>
+                                    <th className="px-3 py-2">Rekening</th>
+                                    <th className="px-3 py-2 text-right">Saldo Awal</th>
+                                    <th className="px-3 py-2 text-right">Masuk</th>
+                                    <th className="px-3 py-2 text-right">Keluar</th>
+                                    <th className="px-3 py-2 text-right">Saldo Akhir</th>
+                                    <th className="px-3 py-2 text-right">Saldo Aktual Sekarang</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {cashflow.accounts.map((account) => (
+                                    <tr key={account.id} className="border-t">
+                                        <td className="px-3 py-2 font-medium">{account.name}</td>
+                                        <td className="px-3 py-2 text-right">{formatRupiah(account.opening_balance)}</td>
+                                        <td className="px-3 py-2 text-right text-green-700">{formatRupiah(account.credit)}</td>
+                                        <td className="px-3 py-2 text-right text-red-600">{formatRupiah(account.debit)}</td>
+                                        <td className="px-3 py-2 text-right font-semibold">{formatRupiah(account.ending_balance)}</td>
+                                        <td className="px-3 py-2 text-right">{formatRupiah(account.current_balance)}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    {cashflow.settlements.length > 0 && (
+                        <div className="mt-4">
+                            <h3 className="mb-2 text-sm font-semibold">Rincian Settlement Masuk Bulan Ini</h3>
+                            <div className="overflow-x-auto rounded-lg border">
+                                <table className="w-full min-w-[760px] text-sm">
+                                    <thead className="bg-muted text-left">
+                                        <tr>
+                                            <th className="px-3 py-2">Tanggal</th>
+                                            <th className="px-3 py-2">Rekening</th>
+                                            <th className="px-3 py-2 text-right">Net Masuk</th>
+                                            <th className="px-3 py-2 text-right">Dari Penjualan Bulan Sebelumnya</th>
+                                            <th className="px-3 py-2 text-right">Dari Penjualan Bulan Ini</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        {cashflow.settlements.map((settlement) => (
+                                            <tr key={settlement.id} className="border-t">
+                                                <td className="px-3 py-2">{settlement.tanggal}</td>
+                                                <td className="px-3 py-2">{settlement.bank_account}</td>
+                                                <td className="px-3 py-2 text-right font-medium">{formatRupiah(settlement.net_amount)}</td>
+                                                <td className="px-3 py-2 text-right text-amber-700">
+                                                    {formatRupiah(settlement.previous_sales_amount)}
+                                                </td>
+                                                <td className="px-3 py-2 text-right text-green-700">
+                                                    {formatRupiah(settlement.current_sales_amount)}
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -133,14 +264,6 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
                             </div>
                             <p className="mt-3 text-2xl font-bold">{formatRupiah(Number(account.current_balance || 0))}</p>
                             <p className="mt-1 text-xs text-muted-foreground">Saldo awal: {formatRupiah(Number(account.opening_balance || 0))}</p>
-                            {account.balance_start_date && (
-                                <p className="mt-1 text-xs text-blue-600">Saldo dihitung sejak {account.balance_start_date}</p>
-                            )}
-                            <div className="mt-3">
-                                <Button type="button" size="sm" variant="outline" onClick={() => resetBalance(account)}>
-                                    Reset Saldo Bulan Ini
-                                </Button>
-                            </div>
                         </div>
                     ))}
                 </div>
@@ -249,13 +372,7 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
                 </div>
 
                 <div className="rounded-xl border p-4">
-                    <h2 className="mb-1 text-base font-semibold">Mutasi Terakhir</h2>
-                    {accounts.some((account) => account.balance_start_date) && (
-                        <p className="mb-3 text-xs text-muted-foreground">
-                            Mutasi lama tetap tampil sebagai riwayat. Saldo dihitung dari penjualan non-tunai bulan berjalan dikurangi
-                            pengeluaran rekening bulan berjalan; settlement lintas bulan tidak dihitung penuh.
-                        </p>
-                    )}
+                    <h2 className="mb-3 text-base font-semibold">Mutasi Rekening Bulan {month}</h2>
                     <DataTable columns={columns} data={mutations} enableSearching filterColumn={['bank_account', 'type', 'description', 'reference']} />
                 </div>
             </div>
