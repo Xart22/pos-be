@@ -5,7 +5,7 @@ import { Input } from '@/components/ui/input';
 import formatRupiah from '@/helper/formatRupiah';
 import AppLayout from '@/layouts/app-layout';
 import { BreadcrumbItem } from '@/types';
-import { Head, useForm } from '@inertiajs/react';
+import { Head, router, useForm } from '@inertiajs/react';
 import { ColumnDef } from '@tanstack/react-table';
 import { FormEvent, useMemo, useState } from 'react';
 
@@ -16,6 +16,7 @@ type BankAccount = {
     account_number?: string | null;
     opening_balance: number | string;
     current_balance: number | string;
+    balance_start_date?: string | null;
     is_active: boolean;
 };
 
@@ -47,6 +48,17 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
             preserveScroll: true,
             onSuccess: () => accountForm.reset(),
         });
+    };
+
+    const resetBalance = (account: BankAccount) => {
+        if (
+            !window.confirm(
+                `Reset saldo ${account.name} menjadi hanya transaksi bulan ini? Riwayat mutasi lama tetap tersimpan di database, tapi tidak dihitung di saldo dan disembunyikan dari daftar mutasi rekening ini.`,
+            )
+        ) {
+            return;
+        }
+        router.post(`/cash-flow/bank-accounts/${account.id}/reset-balance`, {}, { preserveScroll: true });
     };
 
     const submitMutation = (e: FormEvent) => {
@@ -121,6 +133,14 @@ export default function BankAccountsPage({ accounts, mutations }: Props) {
                             </div>
                             <p className="mt-3 text-2xl font-bold">{formatRupiah(Number(account.current_balance || 0))}</p>
                             <p className="mt-1 text-xs text-muted-foreground">Saldo awal: {formatRupiah(Number(account.opening_balance || 0))}</p>
+                            {account.balance_start_date && (
+                                <p className="mt-1 text-xs text-blue-600">Saldo dihitung sejak {account.balance_start_date}</p>
+                            )}
+                            <div className="mt-3">
+                                <Button type="button" size="sm" variant="outline" onClick={() => resetBalance(account)}>
+                                    Reset Saldo Bulan Ini
+                                </Button>
+                            </div>
                         </div>
                     ))}
                 </div>

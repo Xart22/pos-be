@@ -6,7 +6,9 @@ use App\Models\BankAccount;
 use App\Models\BankMutation;
 use App\Services\BankService;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 
 class BankAccountController extends Controller
@@ -18,11 +20,18 @@ class BankAccountController extends Controller
         $this->ensureAdmin();
 
         $accounts = BankAccount::orderBy('name')->get();
+        $startDates = $accounts->whereNotNull('balance_start_date')
+            ->mapWithKeys(fn (BankAccount $account) => [$account->id => $account->balance_start_date->toDateString()]);
         $mutations = BankMutation::with('bankAccount:id,name')
             ->orderByDesc('tanggal')
             ->orderByDesc('id')
-            ->limit(300)
             ->get()
+            ->filter(function (BankMutation $mutation) use ($startDates) {
+                $startDate = $startDates->get($mutation->bank_account_id);
+                return !$startDate || $mutation->tanggal >= $startDate;
+            })
+            ->take(300)
+            ->values()
             ->map(fn (BankMutation $mutation) => [
                 'id' => $mutation->id,
                 'tanggal' => $mutation->tanggal,
@@ -79,6 +88,39 @@ class BankAccountController extends Controller
         );
 
         return back()->with('success', 'Mutasi rekening berhasil disimpan.');
+    }
+
+    public function resetBalance(Request $request, BankAccount $bankAccount)
+    {
+        $this->ensureAdmin();
+
+        $validated = $request->validate([
+            'start_date' => 'nullable|date',
+        ]);
+        $startDate = Carbon::parse($validated['start_date'] ?? now()->startOfMonth())->toDateString();
+
+        $credit = (int) BankMutation::where('bank_account_id', $bankAccount->id)
+            ->whereDate('tanggal', '>=', $startDate)
+            ->where('type', 'credit')
+            ->sum('amount');
+        $debit = (int) BankMutation::where('bank_account_id', $bankAccount->id)
+            ->whereDate('tanggal', '>=', $startDate)
+            ->where('type', 'debit')
+            ->sum('amount');
+        $net = $credit - $debit;
+
+        DB::transaction(function () use ($bankAccount, $startDate, $net) {
+            $bankAccount->update([
+                'opening_balance' => 0,
+                'current_balance' => $net,
+                'balance_start_date' => $startDate,
+            ]);
+        });
+
+        return back()->with(
+            'success',
+            "Saldo {$bankAccount->name} direset mulai {$startDate}: Rp " . number_format($net, 0, ',', '.')
+        );
     }
 
     private function ensureAdmin(): void

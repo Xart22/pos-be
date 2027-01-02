@@ -11,6 +11,10 @@ class BankAccount extends Model
 
     protected $guarded = [];
 
+    protected $casts = [
+        'balance_start_date' => 'date',
+    ];
+
     public function mutations()
     {
         return $this->hasMany(BankMutation::class);
